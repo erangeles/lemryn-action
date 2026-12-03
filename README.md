@@ -10,6 +10,17 @@ Posts one comment on each Lean pull request saying:
 
 The comment is edited in place on every push, so a pull request only ever has one.
 
+## Try it locally (free CLI)
+
+From any Lean repository, compare two git revisions:
+
+```sh
+npx github:erangeles/lemryn-action main HEAD
+```
+
+Add `--markdown` for the pull request comment, or `--json` for the full analysis. Needs Node 20+.
+Nothing is uploaded: it reads `.lean` files from your local git history.
+
 ## Setup
 
 Add these two files. That is the whole setup: no app to install, no secrets, no policy changes,

@@ -1,0 +1,16 @@
+{
+  "name": "lemryn",
+  "version": "0.2.2",
+  "description": "Lean pull request review: which theorem statements changed, disproofs, new sorry or axioms, and blast radius.",
+  "license": "MIT",
+  "bin": {
+    "lemryn": "dist/cli.cjs"
+  },
+  "files": [
+    "dist/cli.cjs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": "github:erangeles/lemryn-action"
+}
