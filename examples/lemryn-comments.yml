@@ -30,6 +30,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: erangeles/lemryn-action@84aab17cec04bfd116fc6dd740d55950d0ea5b6b # v0.5.1
+      - uses: erangeles/lemryn-action@7bcaefd6dd521e2122d8e1b2587c3cc465be9a86 # v0.6.0
         with:
           mode: open-pull-requests
