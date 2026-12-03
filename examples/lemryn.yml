@@ -1,32 +1,25 @@
 # .github/workflows/lemryn.yml
 #
-# Posts one Lemryn comment per pull request and keeps it up to date.
-#
-# Why pull_request_target: most pull requests come from forks, and a fork's pull_request run
-# cannot comment. pull_request_target runs this file from the base branch with a write token.
-# That is safe here because the pull request's code is never checked out or run: Lemryn fetches
-# the head commit as git objects and reads its .lean files as text.
+# Step 1 of 2. Analyzes each pull request that touches .lean files and writes the report to the
+# job summary. Runs with a read-only token, including for pull requests from forks.
 name: Lemryn
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  pull_request:
     paths: ["**.lean"]
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: lemryn-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  report:
+  analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # Checks out the base branch (the default for pull_request_target), never the PR head.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

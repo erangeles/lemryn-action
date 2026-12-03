@@ -8497,7 +8497,9 @@ var import_yaml = __toESM(require_dist(), 1);
 // packages/action/src/run.ts
 var MAX_COMMENT = 65e3;
 function readPullRequestEvent(payload) {
-  const pull = payload?.pull_request;
+  return fromPull(payload?.pull_request);
+}
+function fromPull(pull) {
   if (!pull?.number || !pull.base?.sha || !pull.head?.sha) return null;
   return {
     number: pull.number,
@@ -8557,6 +8559,30 @@ function githubApi(token, apiUrl = "https://api.github.com") {
     return response.status === 204 ? null : response.json();
   };
 }
+function readWorkflowRun(payload) {
+  const run = payload?.workflow_run;
+  if (!run?.head_sha || !run.event) return null;
+  return {
+    event: run.event,
+    headSha: run.head_sha,
+    headBranch: run.head_branch ?? "",
+    headOwner: run.head_repository?.owner?.login ?? "",
+    pullNumbers: (run.pull_requests ?? []).map((pull) => pull.number ?? 0).filter((number) => number > 0)
+  };
+}
+async function pullRequestForRun(api, repository, run) {
+  if (run.event !== "pull_request") return null;
+  const candidates = [];
+  for (const number of run.pullNumbers) {
+    candidates.push(await api("GET", `/repos/${repository}/pulls/${number}`));
+  }
+  if (candidates.length === 0 && run.headOwner && run.headBranch) {
+    const head = encodeURIComponent(`${run.headOwner}:${run.headBranch}`);
+    candidates.push(...await api("GET", `/repos/${repository}/pulls?state=open&head=${head}&per_page=10`));
+  }
+  const match = candidates.find((pull) => pull.head?.sha === run.headSha);
+  return fromPull(match);
+}
 async function upsertComment(api, repository, number, body, author) {
   const comments = [];
   for (let page = 1; page <= 20; page += 1) {
@@ -8588,11 +8614,26 @@ function summary(markdown) {
 `);
 }
 async function main() {
+  const eventName = process.env.GITHUB_EVENT_NAME ?? "";
   const eventPath = process.env.GITHUB_EVENT_PATH;
-  const event = readPullRequestEvent(eventPath ? JSON.parse((0, import_node_fs.readFileSync)(eventPath, "utf8")) : null);
-  if (!event) {
-    console.log("Lemryn: not a pull request event; nothing to do.");
-    return;
+  const payload = eventPath ? JSON.parse((0, import_node_fs.readFileSync)(eventPath, "utf8")) : null;
+  const repository = process.env.GITHUB_REPOSITORY ?? "";
+  const token = input("token");
+  const api = githubApi(token, process.env.GITHUB_API_URL);
+  let event = null;
+  if (eventName === "workflow_run") {
+    const run = readWorkflowRun(payload);
+    event = run ? await pullRequestForRun(api, repository, run) : null;
+    if (!event) {
+      console.log("Lemryn: the workflow run is not for an open pull request at this commit; nothing to do.");
+      return;
+    }
+  } else {
+    event = readPullRequestEvent(payload);
+    if (!event) {
+      console.log("Lemryn: not a pull request event; nothing to do.");
+      return;
+    }
   }
   const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
   const analysis = analyzePullRequest(workspace, event);
@@ -8605,11 +8646,10 @@ async function main() {
   output("status", status);
   summary(analysis.markdown);
   console.log(`Lemryn: #${event.number} ${status}`);
-  if (input("comment", "true") === "false") return;
-  const repository = process.env.GITHUB_REPOSITORY;
-  const token = input("token");
+  const comment = input("comment", "auto");
+  const shouldComment = comment === "true" || comment === "auto" && eventName !== "pull_request";
+  if (!shouldComment) return;
   if (!repository || !token) throw new Error("GITHUB_REPOSITORY and the token input are required to comment");
-  const api = githubApi(token, process.env.GITHUB_API_URL);
   const author = input("comment-author", "github-actions[bot]");
   const result = await upsertComment(api, repository, event.number, analysis.markdown, author);
   console.log(`Lemryn: comment ${result} on #${event.number}`);

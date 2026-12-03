@@ -12,26 +12,27 @@ The comment is edited in place on every push, so a pull request only ever has on
 
 ## Setup
 
-Add `.github/workflows/lemryn.yml`:
+Add these two files. That is the whole setup: no app to install, no secrets, no policy changes,
+and nothing leaves your CI.
+
+`.github/workflows/lemryn.yml`
 
 ```yaml
 name: Lemryn
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  pull_request:
     paths: ["**.lean"]
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: lemryn-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  report:
+  analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -41,18 +42,43 @@ jobs:
       - uses: erangeles/lemryn-action@v0
 ```
 
-That is the whole setup: no app to install, no secrets, and nothing leaves your CI.
+`.github/workflows/lemryn-comment.yml`
 
-## Why `pull_request_target`, and why it is safe here
+```yaml
+name: Lemryn comment
 
-Most solution pull requests come from forks, and a fork's `pull_request` run gets a read-only
-token that cannot comment. `pull_request_target` runs the workflow from your base branch with a
-token that can.
+on:
+  workflow_run:
+    workflows: [Lemryn]
+    types: [completed]
 
-The usual risk with `pull_request_target` is checking out and **running** the pull request's
-code with that token. This Action never does: `actions/checkout` above checks out your base
-branch, and Lemryn fetches the pull request head as git objects and reads its `.lean` files as
-text. Nothing is built, installed, or executed from the pull request.
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: erangeles/lemryn-action@v0
+```
+
+## Why two workflows, and why it is safe
+
+Most solution pull requests come from forks. A fork's `pull_request` run gets a read-only token,
+so it cannot comment, and GitHub blocks `pull_request_target` on public repositories by default.
+So the first workflow only analyzes, and the second, triggered by `workflow_run`, comments.
+
+The second workflow runs your default branch's code with a token that can comment. It does not
+trust anything from the first run. It looks the pull request up through the API, requires the pull
+request's current head to be the commit the first run was for, and then reads the `.lean` files
+itself. Pull request code is fetched as git objects and parsed as text. It is never checked out,
+built, installed, or executed.
 
 To be stricter still, pin the Action to a commit SHA instead of `@v0`.
 
@@ -68,7 +94,7 @@ graph.
 | Input | Default | |
 |---|---|---|
 | `token` | `${{ github.token }}` | Token used to comment. Needs `pull-requests: write`. |
-| `comment` | `true` | `false` writes the report to the job summary only. |
+| `comment` | `auto` | `auto` comments from `workflow_run` and `pull_request_target` runs only. `true` always, `false` never. |
 | `comment-author` | `github-actions[bot]` | Only this account's report comment is ever edited. |
 
 Output `status`: `REVIEW_REQUIRED`, `NO_CHECKS` (shown as "no flags"), `FAILED`, `VERIFIED`, or
