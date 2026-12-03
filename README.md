@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - uses: erangeles/lemryn-action@v0
@@ -62,7 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - uses: erangeles/lemryn-action@v0
@@ -80,7 +80,7 @@ request's current head to be the commit the first run was for, and then reads th
 itself. Pull request code is fetched as git objects and parsed as text. It is never checked out,
 built, installed, or executed.
 
-To be stricter still, pin the Action to a commit SHA instead of `@v0`.
+Many organizations require every action to be pinned to a commit hash (for example with [zizmor](https://docs.zizmor.sh/audits/#unpinned-uses)). Pin `erangeles/lemryn-action` to a release commit the same way: `erangeles/lemryn-action@<sha> # v0.2.1`.
 
 ## What it does not do
 
