@@ -1,12 +1,12 @@
 name: Lemryn
-description: Comment on Lean pull requests with which theorem statements changed, new sorry or axioms, and what depends on them.
+description: "Comment on Lean pull requests with which theorem statements changed, new sorry or axioms, and what depends on them."
 author: erangeles
 branding:
   icon: check-square
   color: green
 inputs:
   token:
-    description: Token used to post the comment. The default GITHUB_TOKEN works with `pull-requests: write`.
+    description: "Token used to post the comment. The default GITHUB_TOKEN works with `pull-requests: write`."
     default: ${{ github.token }}
   comment:
     description: '"auto" comments from workflow_run and pull_request_target runs only. "true" always, "false" never.'
@@ -16,7 +16,7 @@ inputs:
     default: github-actions[bot]
 outputs:
   status:
-    description: VERIFIED, REVIEW_REQUIRED, FAILED, NO_CHECKS, or SKIPPED when no .lean file changed.
+    description: "VERIFIED, REVIEW_REQUIRED, FAILED, NO_CHECKS, or SKIPPED when no .lean file changed."
 runs:
   using: node24
   main: dist/index.cjs
