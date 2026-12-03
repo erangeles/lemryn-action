@@ -59,7 +59,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: erangeles/lemryn-action@713e4bcd7272e26b2a6dcef9a5e3e81f4f3f947a # v0.5.0
+      - uses: erangeles/lemryn-action@84aab17cec04bfd116fc6dd740d55950d0ea5b6b # v0.5.1
 ```
 
 `.github/workflows/lemryn-comments.yml`
@@ -91,7 +91,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: erangeles/lemryn-action@713e4bcd7272e26b2a6dcef9a5e3e81f4f3f947a # v0.5.0
+      - uses: erangeles/lemryn-action@84aab17cec04bfd116fc6dd740d55950d0ea5b6b # v0.5.1
         with:
           mode: open-pull-requests
 ```
@@ -115,7 +115,7 @@ Comments arrive within about 10 minutes of a push. Run it right away from the Ac
 
 Many organizations require every action to be pinned to a commit hash (for example with
 [zizmor](https://docs.zizmor.sh/audits/#unpinned-uses)). Pin `erangeles/lemryn-action` to a
-release commit the same way: `erangeles/lemryn-action@<sha> # v0.5.0`.
+release commit the same way: `erangeles/lemryn-action@<sha> # v0.5.1`.
 
 ## What it does not do
 
