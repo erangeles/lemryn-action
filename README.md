@@ -43,7 +43,7 @@ on:
     paths: ["**.lean"]
 
 permissions:
-  contents: read
+  contents: read # read .lean files as git objects; nothing is written
 
 concurrency:
   group: lemryn-${{ github.event.pull_request.number }}
@@ -51,13 +51,15 @@ concurrency:
 
 jobs:
   analyze:
+    name: Analyze pull request
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-      - uses: erangeles/lemryn-action@v0
+          persist-credentials: false
+      - uses: erangeles/lemryn-action@713e4bcd7272e26b2a6dcef9a5e3e81f4f3f947a # v0.5.0
 ```
 
 `.github/workflows/lemryn-comments.yml`
@@ -89,7 +91,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: erangeles/lemryn-action@v0
+      - uses: erangeles/lemryn-action@713e4bcd7272e26b2a6dcef9a5e3e81f4f3f947a # v0.5.0
         with:
           mode: open-pull-requests
 ```
