@@ -7882,6 +7882,13 @@ function renderReport(input) {
   }
   lines.push("</details>", "");
   if (input.reportUrl) lines.push(`[View full report \u2192](${input.reportUrl})`, "");
+  if (input.feedbackUrl) {
+    const join2 = input.feedbackUrl.includes("?") ? "&" : "?";
+    lines.push(
+      `**Was this right?** [\u{1F44D} Yes](${input.feedbackUrl}${join2}v=up) \xB7 [\u{1F44E} No, what was wrong?](${input.feedbackUrl}${join2}v=down)`,
+      ""
+    );
+  }
   if (input.staticOnly) {
     lines.push("<sub>Posted by the Lemryn GitHub Action. Reachability and changes come from source text, not the Lean kernel.</sub>", "");
   }
@@ -8461,7 +8468,8 @@ function analyzeRepository(baseFiles, headFiles, options = {}) {
       recommendation,
       reportUrl: options.reportUrl,
       headSha: options.headSha,
-      staticOnly: options.staticOnly
+      staticOnly: options.staticOnly,
+      feedbackUrl: options.feedbackUrl
     })
   };
   return { analysis, base, head };

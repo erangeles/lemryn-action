@@ -11,6 +11,12 @@ inputs:
   comment:
     description: '"auto" comments from workflow_run and pull_request_target runs only. "true" always, "false" never.'
     default: auto
+  annotations:
+    description: "Set to \"false\" to skip inline warnings on changed statements, disproofs, and new sorry or axioms."
+    default: "true"
+  feedback-url:
+    description: "Base URL for the no-account \"Was this right?\" links at the end of the report. \"false\" removes them."
+    default: https://app.lemryn.com
   comment-author:
     description: Login that owns the report comment, so only that comment is ever edited.
     default: github-actions[bot]

@@ -8,7 +8,14 @@ Posts one comment on each Lean pull request saying:
 - which declarations depend on what changed (blast radius)
 - renames and moves that leave content unchanged
 
+It also puts an inline warning on each flagged line (disproofs, changed statements and
+definitions, new `sorry` or axioms) in the pull request's **Files changed** view, so reviewers see
+it where they already read, even when the workflow only has a read-only token.
+
 The comment is edited in place on every push, so a pull request only ever has one.
+
+Every report ends with **Was this right? 👍 / 👎**. Reviewers answer without an account; votes and
+optional notes go to the Lemryn maintainer, with only the repository, pull request and commit.
 
 ## Try it locally (free CLI)
 
@@ -106,6 +113,8 @@ graph.
 |---|---|---|
 | `token` | `${{ github.token }}` | Token used to comment. Needs `pull-requests: write`. |
 | `comment` | `auto` | `auto` comments from `workflow_run` and `pull_request_target` runs only. `true` always, `false` never. |
+| `annotations` | `true` | `false` skips the inline warnings. |
+| `feedback-url` | `https://app.lemryn.com` | Base URL for the 👍/👎 links. `false` removes them. |
 | `comment-author` | `github-actions[bot]` | Only this account's report comment is ever edited. |
 
 Output `status`: `REVIEW_REQUIRED`, `NO_CHECKS` (shown as "no flags"), `FAILED`, `VERIFIED`, or

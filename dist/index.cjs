@@ -7883,10 +7883,24 @@ function renderReport(input2) {
   }
   lines.push("</details>", "");
   if (input2.reportUrl) lines.push(`[View full report \u2192](${input2.reportUrl})`, "");
+  if (input2.feedbackUrl) {
+    const join = input2.feedbackUrl.includes("?") ? "&" : "?";
+    lines.push(
+      `**Was this right?** [\u{1F44D} Yes](${input2.feedbackUrl}${join}v=up) \xB7 [\u{1F44E} No, what was wrong?](${input2.feedbackUrl}${join}v=down)`,
+      ""
+    );
+  }
   if (input2.staticOnly) {
     lines.push("<sub>Posted by the Lemryn GitHub Action. Reachability and changes come from source text, not the Lean kernel.</sub>", "");
   }
   return lines.join("\n");
+}
+function reportFeedbackUrl(base, report) {
+  const url = new URL("/r/feedback", base);
+  url.searchParams.set("repo", report.repository);
+  url.searchParams.set("pr", String(report.pull));
+  url.searchParams.set("sha", report.sha.slice(0, 12));
+  return url.toString();
 }
 
 // packages/core/src/mask.ts
@@ -8462,7 +8476,8 @@ function analyzeRepository(baseFiles, headFiles, options = {}) {
       recommendation,
       reportUrl: options.reportUrl,
       headSha: options.headSha,
-      staticOnly: options.staticOnly
+      staticOnly: options.staticOnly,
+      feedbackUrl: options.feedbackUrl
     })
   };
   return { analysis, base, head };
@@ -8525,7 +8540,7 @@ _Report truncated to fit GitHub's comment limit._
 function git(repository, args) {
   return (0, import_node_child_process2.execFileSync)("git", args, { cwd: repository, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).trim();
 }
-function analyzePullRequest(repository, event) {
+function analyzePullRequest(repository, event, options = {}) {
   git(repository, ["fetch", "--no-tags", "--quiet", "origin", `+refs/pull/${event.number}/head:refs/lemryn/head`]);
   git(repository, ["fetch", "--no-tags", "--quiet", "origin", event.baseSha]);
   const head = git(repository, ["rev-parse", "refs/lemryn/head"]);
@@ -8536,8 +8551,47 @@ function analyzePullRequest(repository, event) {
     baseRef: event.baseRef,
     headRef: event.headRef,
     headSha: head,
-    staticOnly: true
+    staticOnly: true,
+    feedbackUrl: options.slug && options.feedbackBase ? reportFeedbackUrl(options.feedbackBase, { repository: options.slug, pull: event.number, sha: head }) : void 0
   });
+}
+var MAX_ANNOTATIONS = 10;
+function annotationsFor(analysis) {
+  const notes = [];
+  for (const change of analysis.diff.changed) {
+    if (change.renameOnly) continue;
+    const at = { file: change.after.file, line: change.after.line };
+    const name = change.after.fullName;
+    if (change.negated) {
+      notes.push({ ...at, title: "Lemryn: statement negated (disproof)", message: `${name} now states the negation of the original. Check the proof proves exactly this.` });
+    } else if (change.statementChanged && DEFINITION_TYPES.has(change.after.type)) {
+      notes.push({ ...at, title: "Lemryn: definition changed", message: `${name} changed. Every theorem that uses it may now mean something different.` });
+    } else if (change.statementChanged) {
+      notes.push({ ...at, title: "Lemryn: statement changed", message: `${name} now states something different. Dependents rely on the old statement.` });
+    }
+    if (change.sorryAdded) notes.push({ ...at, title: "Lemryn: new sorry", message: `${name} now uses sorry.` });
+    if (change.axiomsAdded.length) {
+      notes.push({ ...at, title: "Lemryn: new axiom dependency", message: `${name} now depends on ${change.axiomsAdded.join(", ")}.` });
+    }
+  }
+  for (const declaration of analysis.diff.added) {
+    const at = { file: declaration.file, line: declaration.line };
+    if (declaration.type === "axiom") {
+      notes.push({ ...at, title: "Lemryn: new axiom", message: `${declaration.fullName} is a new axiom.` });
+    } else if (declaration.containsSorry) {
+      notes.push({ ...at, title: "Lemryn: new sorry", message: `${declaration.fullName} is new and uses sorry.` });
+    }
+  }
+  return notes;
+}
+function escapeData(value) {
+  return value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+function escapeProperty(value) {
+  return escapeData(value).replaceAll(":", "%3A").replaceAll(",", "%2C");
+}
+function warningCommand(note) {
+  return `::warning file=${escapeProperty(note.file)},line=${note.line},title=${escapeProperty(note.title)}::${escapeData(note.message)}`;
 }
 function githubApi(token, apiUrl = "https://api.github.com") {
   return async (method, path, body) => {
@@ -8636,7 +8690,11 @@ async function main() {
     }
   }
   const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
-  const analysis = analyzePullRequest(workspace, event);
+  const feedback = input("feedback-url", "https://app.lemryn.com");
+  const analysis = analyzePullRequest(workspace, event, {
+    slug: repository,
+    feedbackBase: feedback === "false" ? void 0 : feedback
+  });
   if (!analysis) {
     console.log(`Lemryn: #${event.number} changes no .lean files; no report.`);
     output("status", "SKIPPED");
@@ -8646,6 +8704,13 @@ async function main() {
   output("status", status);
   summary(analysis.markdown);
   console.log(`Lemryn: #${event.number} ${status}`);
+  if (input("annotations", "true") !== "false") {
+    const notes = annotationsFor(analysis);
+    for (const note of notes.slice(0, MAX_ANNOTATIONS)) console.log(warningCommand(note));
+    if (notes.length > MAX_ANNOTATIONS) {
+      console.log(`Lemryn: ${notes.length - MAX_ANNOTATIONS} more flagged declarations are listed in the job summary.`);
+    }
+  }
   const comment = input("comment", "auto");
   const shouldComment = comment === "true" || comment === "auto" && eventName !== "pull_request";
   if (!shouldComment) return;
