@@ -594,8 +594,8 @@ var require_Node = __commonJS({
         };
         const res = toJS.toJS(this, "", ctx);
         if (typeof onAnchor === "function")
-          for (const { count, res: res2 } of ctx.anchors.values())
-            onAnchor(res2, count);
+          for (const { count: count2, res: res2 } of ctx.anchors.values())
+            onAnchor(res2, count2);
         return typeof reviver === "function" ? applyReviver.applyReviver(reviver, { "": res }, "", res) : res;
       }
     };
@@ -699,13 +699,13 @@ var require_Alias = __commonJS({
         const anchor = anchors2 && source && anchors2.get(source);
         return anchor ? anchor.count * anchor.aliasCount : 0;
       } else if (identity.isCollection(node)) {
-        let count = 0;
+        let count2 = 0;
         for (const item of node.items) {
           const c = getAliasCount(doc, item, anchors2);
-          if (c > count)
-            count = c;
+          if (c > count2)
+            count2 = c;
         }
-        return count;
+        return count2;
       } else if (identity.isPair(node)) {
         const kc = getAliasCount(doc, node.key, anchors2);
         const vc = getAliasCount(doc, node.value, anchors2);
@@ -3647,8 +3647,8 @@ var require_Document = __commonJS({
         };
         const res = toJS.toJS(this.contents, jsonArg ?? "", ctx);
         if (typeof onAnchor === "function")
-          for (const { count, res: res2 } of ctx.anchors.values())
-            onAnchor(res2, count);
+          for (const { count: count2, res: res2 } of ctx.anchors.values())
+            onAnchor(res2, count2);
         return typeof reviver === "function" ? applyReviver.applyReviver(reviver, { "": res }, "", res) : res;
       }
       /**
@@ -3725,12 +3725,12 @@ var require_errors = __commonJS({
         lineStr = prev + lineStr;
       }
       if (/[^ ]/.test(lineStr)) {
-        let count = 1;
+        let count2 = 1;
         const end = error.linePos[1];
         if (end && end.line === line && end.col > col) {
-          count = Math.max(1, Math.min(end.col - col, 80 - ci));
+          count2 = Math.max(1, Math.min(end.col - col, 80 - ci));
         }
-        const pointer = " ".repeat(ci) + "^".repeat(count);
+        const pointer = " ".repeat(ci) + "^".repeat(count2);
         error.message += `:
 
 ${lineStr}
@@ -7722,8 +7722,8 @@ function capped(items) {
 function overflow(items) {
   return items.length > LIST_LIMIT ? [`- \u2026and ${items.length - LIST_LIMIT} more`] : [];
 }
-function countDeclarations(count) {
-  return `${count} ${count === 1 ? "declaration" : "declarations"}`;
+function countDeclarations(count2) {
+  return `${count2} ${count2 === 1 ? "declaration" : "declarations"}`;
 }
 function declarationLines(change) {
   const lines = [`#### \`${change.after.fullName}\``, ""];
@@ -7732,7 +7732,7 @@ function declarationLines(change) {
   }
   const statement = !change.statementChanged ? "UNCHANGED" : change.negated ? "NEGATED (disproof)" : "CHANGED";
   lines.push(`Statement: ${statement}`);
-  if (change.negated) {
+  if (change.statementChanged) {
     lines.push("", "```lean", `-- before`, change.before.statement, `-- after`, change.after.statement, "```", "");
   }
   const body = DEFINITION_TYPES.has(change.after.type) ? "Definition body" : "Proof";
@@ -7759,24 +7759,128 @@ function declarationLines(change) {
   );
   return lines;
 }
+var MAX_FLAGGED = 10;
+var MAX_STATEMENT_DIFFS = 3;
+var STATEMENT_PREVIEW = 100;
+function flagsFor(diff) {
+  const flags = [];
+  for (const change of diff.changed) {
+    if (change.renameOnly) continue;
+    const at = { name: change.after.fullName, file: change.after.file, line: change.after.line };
+    const definition = DEFINITION_TYPES.has(change.after.type);
+    if (change.negated) flags.push({ label: "Negated (disproof)", ...at, change });
+    else if (definition && (change.statementChanged || change.proofChanged)) flags.push({ label: "Definition changed", ...at, change });
+    else if (change.statementChanged) flags.push({ label: "Statement changed", ...at, change });
+    if (change.sorryAdded) flags.push({ label: "New `sorry`", ...at });
+    if (change.axiomsAdded.length) flags.push({ label: `Now uses axiom ${change.axiomsAdded.map((name) => `\`${name}\``).join(", ")}`, ...at });
+  }
+  for (const declaration of diff.added) {
+    const at = { name: declaration.fullName, file: declaration.file, line: declaration.line };
+    if (declaration.type === "axiom") flags.push({ label: "New axiom", ...at });
+    else if (declaration.containsSorry) flags.push({ label: "New `sorry`", ...at });
+  }
+  for (const declaration of diff.removed) flags.push({ label: "Removed", name: declaration.fullName, file: null, line: null });
+  return flags;
+}
+var CONTEXT = 24;
+function flatten(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+function focusChange(before, after) {
+  const a = flatten(before);
+  const b = flatten(after);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) {
+    suffix += 1;
+  }
+  let start = Math.max(0, prefix - CONTEXT);
+  if (start > 0) start = Math.max(0, a.lastIndexOf(" ", start) + 1);
+  const cut = (text) => {
+    let end = Math.min(text.length, text.length - suffix + CONTEXT);
+    if (end < text.length) {
+      const space = text.indexOf(" ", end);
+      end = space === -1 ? text.length : space;
+    }
+    let excerpt = text.slice(start, end);
+    if (excerpt.length > STATEMENT_PREVIEW) excerpt = `${excerpt.slice(0, STATEMENT_PREVIEW)}\u2026`;
+    else if (end < text.length) excerpt = `${excerpt} \u2026`;
+    return start > 0 ? `\u2026 ${excerpt}` : excerpt;
+  };
+  return { before: cut(a), after: cut(b) };
+}
+function count(n, one, many) {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+}
+function location(flag, repository, sha) {
+  if (!flag.file || !flag.line) return "";
+  const short = `${flag.file.split("/").at(-1)}:${flag.line}`;
+  if (!repository || !sha) return ` \xB7 \`${short}\``;
+  return ` \xB7 [${short}](https://github.com/${repository}/blob/${sha}/${flag.file}#L${flag.line})`;
+}
 function renderReport(input) {
   const { diff, providers, recommendation } = input;
   const passed = providers.filter((provider) => provider.status === "PASS").length;
   const running = providers.filter((provider) => provider.status === "RUNNING");
+  const failed = providers.filter((provider) => provider.status === "FAIL");
   const waitingOnCi = recommendation.status === "NO_CHECKS" && running.length > 0;
-  const statusIcon = waitingOnCi ? "\u2026" : recommendation.status === "VERIFIED" ? "\u2713" : recommendation.status === "FAILED" ? "\u2717" : recommendation.status === "NO_CHECKS" ? "\u25CB" : "\u26A0";
   const statusLabel = input.staticOnly && recommendation.status === "NO_CHECKS" ? "NO FLAGS" : recommendation.status.replaceAll("_", " ");
   const statusText = waitingOnCi ? "CI RUNNING" : statusLabel;
+  const icon = waitingOnCi ? "\u23F3" : recommendation.status === "VERIFIED" ? "\u2705" : recommendation.status === "FAILED" ? "\u274C" : recommendation.status === "NO_CHECKS" ? input.staticOnly ? "\u2705" : "\u26AA" : "\u26A0\uFE0F";
+  const real = diff.changed.filter((change) => !change.renameOnly);
+  const negated = real.filter((change) => change.negated).length;
+  const definitions = real.filter(
+    (change) => DEFINITION_TYPES.has(change.after.type) && (change.statementChanged || change.proofChanged)
+  ).length;
+  const statements = real.filter(
+    (change) => change.statementChanged && !change.negated && !DEFINITION_TYPES.has(change.after.type)
+  ).length;
+  const proofOnly = diff.changed.filter(isProofOnly).length;
+  const bold = [
+    negated ? count(negated, "statement negated", "statements negated") : "",
+    statements ? count(statements, "statement changed", "statements changed") : "",
+    definitions ? count(definitions, "definition changed", "definitions changed") : "",
+    diff.trust.newSorry.length ? count(diff.trust.newSorry.length, "new `sorry`", "new `sorry`") : "",
+    diff.trust.newAxioms.length ? count(diff.trust.newAxioms.length, "new axiom", "new axioms") : "",
+    diff.removed.length ? count(diff.removed.length, "removed", "removed") : ""
+  ].filter(Boolean);
+  const plain = [
+    proofOnly ? count(proofOnly, "proof rewritten", "proofs rewritten") : "",
+    diff.added.length ? count(diff.added.length, "added", "added") : "",
+    diff.moved?.length ? count(diff.moved.length, "moved", "moved") : "",
+    count(diff.unchanged, "unchanged", "unchanged"),
+    diff.trust.newSorry.length || diff.trust.newAxioms.length ? "" : "\u2713 no new `sorry` or axioms"
+  ].filter(Boolean);
+  const checks = input.staticOnly ? "" : providers.length ? `checks: ${providers.map((provider) => `${provider.provider} ${STATUS_LABEL[provider.status]}`).join(", ")}` : "";
+  const counts = [...bold.map((part) => `**${part}**`), ...plain, checks].filter(Boolean).join(" \xB7 ");
+  const lines = [REPORT_MARKER, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
+  const flags = flagsFor(diff);
+  if (flags.length === 0) {
+    lines.push("No statement, definition, `sorry` or axiom changes. Nothing here needs a closer look.", "");
+  } else {
+    let diffs = 0;
+    for (const flag of flags.slice(0, MAX_FLAGGED)) {
+      lines.push(`- **${flag.label}** \xB7 \`${flag.name}\`${location(flag, input.repository, input.headSha)}`);
+      const change = flag.change;
+      if (change && change.statementChanged && diffs < MAX_STATEMENT_DIFFS) {
+        diffs += 1;
+        const focus = focusChange(`${change.before.name} ${change.before.statement}`, `${change.after.name} ${change.after.statement}`);
+        lines.push("  ```diff", `  - ${focus.before}`, `  + ${focus.after}`, "  ```");
+      }
+    }
+    if (flags.length > MAX_FLAGGED) lines.push(`- \u2026and ${flags.length - MAX_FLAGGED} more under Details`);
+    lines.push("");
+  }
+  if (failed.length > 0) lines.push(`\u274C ${failed.map((provider) => provider.provider).join(", ")} failed.`, "");
   const headSha = input.headSha ? ` @ \`${input.headSha.slice(0, 7)}\`` : "";
-  const lines = [
-    REPORT_MARKER,
-    "## Lemryn",
-    "",
-    `**Status:** ${statusIcon} ${statusText}`,
+  lines.push(
+    "<details>",
+    "<summary>Details: checks, blast radius, every declaration</summary>",
     "",
     `Comparing \`${input.baseRef}\` \u2192 \`${input.headRef}\`${headSha}.`,
     "",
-    "### Semantic changes",
+    "**Semantic changes**",
     "",
     `\u2713 ${diff.unchanged} declarations unchanged`,
     "",
@@ -7785,9 +7889,9 @@ function renderReport(input) {
     `- ${countDeclarations(diff.changed.length)} changed`,
     `- ${countDeclarations(diff.removed.length)} removed`,
     "",
-    "### Trust",
+    "**Trust**",
     ""
-  ];
+  );
   if (diff.trust.newAxioms.length === 0 && diff.trust.newSorry.length === 0 && diff.trust.removedAxioms.length === 0) {
     lines.push("\u2713 no new axioms", "\u2713 no new sorry");
   } else {
@@ -7805,7 +7909,7 @@ function renderReport(input) {
       lines.push("\u2713 no new sorry");
     }
   }
-  lines.push("", "### Verification", "");
+  lines.push("", "**Verification**", "");
   if (input.staticOnly) {
     lines.push("_Lemryn reads the Lean source only. Build and kernel results are in this pull request's CI checks._");
   } else if (providers.length === 0) {
@@ -7814,7 +7918,6 @@ function renderReport(input) {
     for (const provider of providers) {
       lines.push(`- ${provider.provider}: ${STATUS_LABEL[provider.status]}`);
     }
-    const failed = providers.filter((provider) => provider.status === "FAIL");
     if (failed.length > 0) {
       lines.push(
         "",
@@ -7828,26 +7931,23 @@ function renderReport(input) {
   }
   lines.push(
     "",
-    "### Blast radius",
+    "**Blast radius**",
     "",
-    `${diff.blastRadius.total} downstream declarations`,
-    "",
-    `High confidence: ${diff.blastRadius.highConfidence.length}`,
-    `Indirect: ${diff.blastRadius.indirect.length}`,
+    `${diff.blastRadius.total} downstream declarations (high confidence: ${diff.blastRadius.highConfidence.length}, indirect: ${diff.blastRadius.indirect.length})`,
     "",
     ...diff.changed.some(isProofOnly) ? ["_Proof-only changes to theorems are not counted: dependents rely on the statement, not the proof._", ""] : [],
     "_Reachability follows declaration references in source. It is not a kernel dependency graph._",
     "",
-    "### Merge recommendation",
+    "**Merge recommendation**",
     "",
-    `**${statusLabel}**`
+    `${statusLabel}`
   );
   if (recommendation.reasons.length === 0) lines.push("", "No trust regression detected.");
   else {
     lines.push("");
     for (const reason of recommendation.reasons) lines.push(`- ${reason}`);
   }
-  lines.push("", "<details>", "<summary>Declaration diff</summary>", "");
+  lines.push("");
   if (diff.added.length) {
     lines.push("**Added**", "");
     for (const declaration of capped(diff.added)) {
@@ -7869,7 +7969,9 @@ function renderReport(input) {
     }
     lines.push("");
   }
-  for (const change of diff.changed) lines.push(...declarationLines(change));
+  const ordered = [...diff.changed].sort((left, right) => Number(isProofOnly(left)) - Number(isProofOnly(right)));
+  for (const change of capped(ordered)) lines.push(...declarationLines(change));
+  if (ordered.length > LIST_LIMIT) lines.push(`\u2026and ${ordered.length - LIST_LIMIT} more changed declarations.`, "");
   if (diff.blastRadius.highConfidence.length || diff.blastRadius.indirect.length) {
     lines.push("**Downstream**", "");
     const downstream = [
@@ -7881,16 +7983,15 @@ function renderReport(input) {
     lines.push("");
   }
   lines.push("</details>", "");
-  if (input.reportUrl) lines.push(`[View full report \u2192](${input.reportUrl})`, "");
+  const footer = [];
   if (input.feedbackUrl) {
     const join2 = input.feedbackUrl.includes("?") ? "&" : "?";
-    lines.push(
-      `**Was this right?** [\u{1F44D} Yes](${input.feedbackUrl}${join2}v=up) \xB7 [\u{1F44E} No, what was wrong?](${input.feedbackUrl}${join2}v=down)`,
-      ""
-    );
+    footer.push(`**Was this right?** [\u{1F44D} Yes](${input.feedbackUrl}${join2}v=up) \xB7 [\u{1F44E} No](${input.feedbackUrl}${join2}v=down)`);
   }
+  if (input.reportUrl) footer.push(`[Full report \u2192](${input.reportUrl})`);
+  if (footer.length) lines.push(footer.join(" \xB7 "), "");
   if (input.staticOnly) {
-    lines.push("<sub>Posted by the Lemryn GitHub Action. Reachability and changes come from source text, not the Lean kernel.</sub>", "");
+    lines.push("<sub>Posted by the Lemryn GitHub Action. Reads Lean source, not the kernel; build results stay in CI.</sub>", "");
   }
   return lines.join("\n");
 }
@@ -8469,7 +8570,8 @@ function analyzeRepository(baseFiles, headFiles, options = {}) {
       reportUrl: options.reportUrl,
       headSha: options.headSha,
       staticOnly: options.staticOnly,
-      feedbackUrl: options.feedbackUrl
+      feedbackUrl: options.feedbackUrl,
+      repository: options.repository
     })
   };
   return { analysis, base, head };
