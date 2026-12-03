@@ -7496,7 +7496,14 @@ function isRenameOnly(change, moves) {
 function isProofOnly(change) {
   return PROOF_IRRELEVANT.has(change.after.type) && !change.typeChanged && !change.statementChanged && !change.sorryAdded && !change.sorryRemoved && change.axiomsAdded.length === 0 && change.axiomsRemoved.length === 0;
 }
-function diffSnapshots(base, head) {
+function isExpectedPlaceholder(declaration, rule) {
+  if (!rule || !declaration.containsSorry) return false;
+  const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
+  const attributes = (declaration.attributes ?? []).map(normalize);
+  if ((rule.attributes ?? []).some((pattern) => attributes.some((text) => text.includes(normalize(pattern))))) return true;
+  return (rule.nameSuffixes ?? []).some((suffix) => suffix && declaration.fullName.endsWith(suffix));
+}
+function diffSnapshots(base, head, options = {}) {
   const baseDeclarations = byIdentity(base);
   const headDeclarations = byIdentity(head);
   const added = [];
@@ -7556,8 +7563,10 @@ function diffSnapshots(base, head) {
   changed.sort((left, right) => left.after.fullName.localeCompare(right.after.fullName));
   const newAxioms = added.filter((declaration) => declaration.type === "axiom").map((declaration) => declaration.fullName);
   const removedAxioms = removed.filter((declaration) => declaration.type === "axiom").map((declaration) => declaration.fullName);
+  const expectedPlaceholders = added.filter((declaration) => isExpectedPlaceholder(declaration, options.placeholders)).map((declaration) => declaration.fullName).sort();
+  const expected = new Set(expectedPlaceholders);
   const newSorry = [
-    ...added.filter((declaration) => declaration.containsSorry).map((declaration) => declaration.fullName),
+    ...added.filter((declaration) => declaration.containsSorry && !expected.has(declaration.fullName)).map((declaration) => declaration.fullName),
     ...changed.filter((change) => change.sorryAdded).map((change) => change.after.fullName)
   ].sort();
   const removedSorry = [
@@ -7577,7 +7586,7 @@ function diffSnapshots(base, head) {
     removed,
     moved,
     changed,
-    trust: { newAxioms, removedAxioms, newSorry, removedSorry },
+    trust: { newAxioms, removedAxioms, newSorry, removedSorry, expectedPlaceholders },
     blastRadius: {
       total: radius.highConfidence.length + radius.indirect.length,
       highConfidence: radius.highConfidence,
@@ -7777,7 +7786,7 @@ function flagsFor(diff) {
   for (const declaration of diff.added) {
     const at = { name: declaration.fullName, file: declaration.file, line: declaration.line };
     if (declaration.type === "axiom") flags.push({ label: "New axiom", ...at });
-    else if (declaration.containsSorry) flags.push({ label: "New `sorry`", ...at });
+    else if (diff.trust.newSorry.includes(declaration.fullName)) flags.push({ label: "New `sorry`", ...at });
   }
   for (const declaration of diff.removed) flags.push({ label: "Removed", name: declaration.fullName, file: null, line: null });
   const rank = (label) => ["Negated", "Definition", "Statement", "New axiom", "Now uses axiom", "New `sorry`", "Removed"].findIndex(
@@ -7850,7 +7859,8 @@ function renderReport(input) {
   ].filter(Boolean);
   const plain = [
     proofOnly ? count(proofOnly, "proof rewritten", "proofs rewritten") : "",
-    diff.added.length ? count(diff.added.length, "added", "added") : "",
+    diff.added.length - (diff.trust.expectedPlaceholders?.length ?? 0) > 0 ? count(diff.added.length - (diff.trust.expectedPlaceholders?.length ?? 0), "added", "added") : "",
+    diff.trust.expectedPlaceholders?.length ? count(diff.trust.expectedPlaceholders.length, "new statement with its expected `sorry`", "new statements with their expected `sorry`") : "",
     diff.moved?.length ? count(diff.moved.length, "moved", "moved") : "",
     count(diff.unchanged, "unchanged", "unchanged"),
     diff.trust.newSorry.length || diff.trust.newAxioms.length ? "" : "\u2713 no new `sorry` or axioms"
@@ -8327,6 +8337,16 @@ function readOpenNames(text, index) {
   }
   return names2;
 }
+function attributesIn(text) {
+  const found = [];
+  let at = text.indexOf("@[");
+  while (at !== -1) {
+    const end = skipBalanced(text, at + 1);
+    found.push(text.slice(at + 2, end - 1).replace(/\s+/g, " ").trim());
+    at = text.indexOf("@[", end);
+  }
+  return found;
+}
 function isAttributeLine(text, index) {
   let cursor = skipInlineSpace(text, index);
   if (!(text[cursor] === "@" && text[cursor + 1] === "[")) return false;
@@ -8356,7 +8376,7 @@ function scanCommands(masked) {
       const header = tryParseCommand(masked, i);
       if (header) hits.push({ index: i, line, indent, header });
       else if (isAttributeLine(masked, i)) {
-        hits.push({ index: i, line, indent, header: { kind: "boundary" } });
+        hits.push({ index: i, line, indent, header: { kind: "attribute" } });
       }
       lineStart = false;
     } else if (lineStart) {
@@ -8403,6 +8423,7 @@ function parseLeanSource(source, file) {
   const fileOpens = [];
   const declarations = [];
   const anonymous = /* @__PURE__ */ new Map();
+  let pendingAttributes = [];
   for (let index = 0; index < commands.length; index += 1) {
     const command = commands[index];
     if (!command) continue;
@@ -8423,6 +8444,12 @@ function parseLeanSource(source, file) {
       (stack.at(-1)?.opens ?? fileOpens).push(...header.names);
       continue;
     }
+    if (header.kind === "attribute") {
+      const next2 = commands[index + 1];
+      pendingAttributes.push(...attributesIn(masked.slice(command.index, next2 ? next2.index : masked.length)));
+      continue;
+    }
+    if (header.kind !== "declaration") pendingAttributes = [];
     if (header.kind === "boundary") continue;
     if (header.kind !== "declaration") continue;
     const next = commands[index + 1];
@@ -8445,6 +8472,8 @@ function parseLeanSource(source, file) {
     const rooted = shortName.startsWith("_root_.");
     if (rooted) shortName = shortName.slice("_root_.".length);
     const fullName = namespaceName && !rooted ? `${namespaceName}.${shortName}` : shortName;
+    const attributesHere = pendingAttributes;
+    pendingAttributes = [];
     declarations.push({
       name: shortName,
       namespace: rooted ? "" : namespaceName,
@@ -8461,6 +8490,7 @@ ${proofMasked}`),
       unsafe: header.modifiers.includes("unsafe"),
       references: referencesIn(`${statementMasked}
 ${proofMasked}`),
+      attributes: [...attributesHere, ...attributesIn(masked.slice(command.index, header.nameEnd))],
       opens: [.../* @__PURE__ */ new Set([...fileOpens, ...stack.flatMap((frame) => frame.opens)])]
     });
   }
@@ -8542,6 +8572,7 @@ function snapshotFromFiles(files) {
       proofHash: declaration.proofHash,
       containsSorry: declaration.containsSorry,
       unsafe: declaration.unsafe,
+      attributes: declaration.attributes,
       axioms: [...axioms].sort(),
       dependencies: [...dependencies].sort(),
       unsafeDependencies: [...unsafeDependencies].sort()
@@ -8555,7 +8586,7 @@ function snapshotFromFiles(files) {
 function analyzeRepository(baseFiles, headFiles, options = {}) {
   const base = snapshotFromFiles(baseFiles);
   const head = snapshotFromFiles(headFiles);
-  const diff = diffSnapshots(base, head);
+  const diff = diffSnapshots(base, head, { placeholders: options.placeholders });
   const providers = aggregateChecks(options.checks ?? []);
   const recommendation = recommend(diff, providers);
   const baseRef = options.baseRef ?? "base";

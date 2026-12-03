@@ -14,6 +14,12 @@ inputs:
   max-pull-requests:
     description: "open-pull-requests mode: most pull requests to report on per run."
     default: "25"
+  placeholder-attributes:
+    description: "Attributes (comma or newline separated) marking new declarations whose sorry is expected, e.g. \"category research open\". Sorry added to an existing declaration is always reported."
+    default: ""
+  placeholder-names:
+    description: "Name endings whose new declarations may be sorry, e.g. \".answer\"."
+    default: ""
   token:
     description: "Token used to post the comment. The default GITHUB_TOKEN works with `pull-requests: write`."
     default: ${{ github.token }}

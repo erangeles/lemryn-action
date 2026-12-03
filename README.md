@@ -117,6 +117,26 @@ Many organizations require every action to be pinned to a commit hash (for examp
 [zizmor](https://docs.zizmor.sh/audits/#unpinned-uses)). Pin `erangeles/lemryn-action` to a
 release commit the same way: `erangeles/lemryn-action@<sha> # v0.5.1`.
 
+## Expected placeholders
+
+Some repositories state open problems with `sorry` on purpose. Tell Lemryn which new declarations
+those are, and their `sorry` stops being a finding; it is counted as "new statements with their
+expected `sorry`" instead. `sorry` added to an existing declaration is always reported.
+
+```yaml
+      - uses: erangeles/lemryn-action@<sha> # v0.6.0
+        with:
+          placeholder-attributes: category research open, category research solved
+          placeholder-names: .answer
+```
+
+## Which revision
+
+Each report is for exactly the commit named by the event (`pull_request.head.sha`, or the head
+listed by the scheduled scan), never whatever the pull request points at when the fetch runs. If
+that commit is no longer available (a force-push), the run reports nothing; the next run reports
+on the new head.
+
 ## What it does not do
 
 Lemryn reads source text. It does not run Lean, so it does not replace your build: kernel and
@@ -132,6 +152,8 @@ graph.
 | `mode` | `pull-request` | `open-pull-requests` for the scheduled workflow. |
 | `lookback-minutes` | `60` | Scheduled mode: window of recently updated pull requests. |
 | `max-pull-requests` | `25` | Scheduled mode: cap per run. |
+| `placeholder-attributes` | | New declarations with these attributes may use `sorry`. |
+| `placeholder-names` | | New declarations ending in these names may use `sorry`. |
 | `comment` | `auto` | `auto` comments from `workflow_run` and `pull_request_target` runs only. `true` always, `false` never. |
 | `annotations` | `true` | `false` skips the inline warnings. |
 | `feedback-url` | `https://app.lemryn.com` | Base URL for the 👍/👎 links. `false` removes them. |

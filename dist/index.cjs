@@ -7497,7 +7497,14 @@ function isRenameOnly(change, moves) {
 function isProofOnly(change) {
   return PROOF_IRRELEVANT.has(change.after.type) && !change.typeChanged && !change.statementChanged && !change.sorryAdded && !change.sorryRemoved && change.axiomsAdded.length === 0 && change.axiomsRemoved.length === 0;
 }
-function diffSnapshots(base, head) {
+function isExpectedPlaceholder(declaration, rule) {
+  if (!rule || !declaration.containsSorry) return false;
+  const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
+  const attributes = (declaration.attributes ?? []).map(normalize);
+  if ((rule.attributes ?? []).some((pattern) => attributes.some((text) => text.includes(normalize(pattern))))) return true;
+  return (rule.nameSuffixes ?? []).some((suffix) => suffix && declaration.fullName.endsWith(suffix));
+}
+function diffSnapshots(base, head, options = {}) {
   const baseDeclarations = byIdentity(base);
   const headDeclarations = byIdentity(head);
   const added = [];
@@ -7557,8 +7564,10 @@ function diffSnapshots(base, head) {
   changed.sort((left, right) => left.after.fullName.localeCompare(right.after.fullName));
   const newAxioms = added.filter((declaration) => declaration.type === "axiom").map((declaration) => declaration.fullName);
   const removedAxioms = removed.filter((declaration) => declaration.type === "axiom").map((declaration) => declaration.fullName);
+  const expectedPlaceholders = added.filter((declaration) => isExpectedPlaceholder(declaration, options.placeholders)).map((declaration) => declaration.fullName).sort();
+  const expected = new Set(expectedPlaceholders);
   const newSorry = [
-    ...added.filter((declaration) => declaration.containsSorry).map((declaration) => declaration.fullName),
+    ...added.filter((declaration) => declaration.containsSorry && !expected.has(declaration.fullName)).map((declaration) => declaration.fullName),
     ...changed.filter((change) => change.sorryAdded).map((change) => change.after.fullName)
   ].sort();
   const removedSorry = [
@@ -7578,7 +7587,7 @@ function diffSnapshots(base, head) {
     removed,
     moved,
     changed,
-    trust: { newAxioms, removedAxioms, newSorry, removedSorry },
+    trust: { newAxioms, removedAxioms, newSorry, removedSorry, expectedPlaceholders },
     blastRadius: {
       total: radius.highConfidence.length + radius.indirect.length,
       highConfidence: radius.highConfidence,
@@ -7781,7 +7790,7 @@ function flagsFor(diff) {
   for (const declaration of diff.added) {
     const at = { name: declaration.fullName, file: declaration.file, line: declaration.line };
     if (declaration.type === "axiom") flags.push({ label: "New axiom", ...at });
-    else if (declaration.containsSorry) flags.push({ label: "New `sorry`", ...at });
+    else if (diff.trust.newSorry.includes(declaration.fullName)) flags.push({ label: "New `sorry`", ...at });
   }
   for (const declaration of diff.removed) flags.push({ label: "Removed", name: declaration.fullName, file: null, line: null });
   const rank = (label) => ["Negated", "Definition", "Statement", "New axiom", "Now uses axiom", "New `sorry`", "Removed"].findIndex(
@@ -7854,7 +7863,8 @@ function renderReport(input2) {
   ].filter(Boolean);
   const plain = [
     proofOnly ? count(proofOnly, "proof rewritten", "proofs rewritten") : "",
-    diff.added.length ? count(diff.added.length, "added", "added") : "",
+    diff.added.length - (diff.trust.expectedPlaceholders?.length ?? 0) > 0 ? count(diff.added.length - (diff.trust.expectedPlaceholders?.length ?? 0), "added", "added") : "",
+    diff.trust.expectedPlaceholders?.length ? count(diff.trust.expectedPlaceholders.length, "new statement with its expected `sorry`", "new statements with their expected `sorry`") : "",
     diff.moved?.length ? count(diff.moved.length, "moved", "moved") : "",
     count(diff.unchanged, "unchanged", "unchanged"),
     diff.trust.newSorry.length || diff.trust.newAxioms.length ? "" : "\u2713 no new `sorry` or axioms"
@@ -8338,6 +8348,16 @@ function readOpenNames(text, index) {
   }
   return names2;
 }
+function attributesIn(text) {
+  const found = [];
+  let at = text.indexOf("@[");
+  while (at !== -1) {
+    const end = skipBalanced(text, at + 1);
+    found.push(text.slice(at + 2, end - 1).replace(/\s+/g, " ").trim());
+    at = text.indexOf("@[", end);
+  }
+  return found;
+}
 function isAttributeLine(text, index) {
   let cursor = skipInlineSpace(text, index);
   if (!(text[cursor] === "@" && text[cursor + 1] === "[")) return false;
@@ -8367,7 +8387,7 @@ function scanCommands(masked) {
       const header = tryParseCommand(masked, i);
       if (header) hits.push({ index: i, line, indent, header });
       else if (isAttributeLine(masked, i)) {
-        hits.push({ index: i, line, indent, header: { kind: "boundary" } });
+        hits.push({ index: i, line, indent, header: { kind: "attribute" } });
       }
       lineStart = false;
     } else if (lineStart) {
@@ -8414,6 +8434,7 @@ function parseLeanSource(source, file) {
   const fileOpens = [];
   const declarations = [];
   const anonymous = /* @__PURE__ */ new Map();
+  let pendingAttributes = [];
   for (let index = 0; index < commands.length; index += 1) {
     const command = commands[index];
     if (!command) continue;
@@ -8434,6 +8455,12 @@ function parseLeanSource(source, file) {
       (stack.at(-1)?.opens ?? fileOpens).push(...header.names);
       continue;
     }
+    if (header.kind === "attribute") {
+      const next2 = commands[index + 1];
+      pendingAttributes.push(...attributesIn(masked.slice(command.index, next2 ? next2.index : masked.length)));
+      continue;
+    }
+    if (header.kind !== "declaration") pendingAttributes = [];
     if (header.kind === "boundary") continue;
     if (header.kind !== "declaration") continue;
     const next = commands[index + 1];
@@ -8456,6 +8483,8 @@ function parseLeanSource(source, file) {
     const rooted = shortName.startsWith("_root_.");
     if (rooted) shortName = shortName.slice("_root_.".length);
     const fullName = namespaceName && !rooted ? `${namespaceName}.${shortName}` : shortName;
+    const attributesHere = pendingAttributes;
+    pendingAttributes = [];
     declarations.push({
       name: shortName,
       namespace: rooted ? "" : namespaceName,
@@ -8472,6 +8501,7 @@ ${proofMasked}`),
       unsafe: header.modifiers.includes("unsafe"),
       references: referencesIn(`${statementMasked}
 ${proofMasked}`),
+      attributes: [...attributesHere, ...attributesIn(masked.slice(command.index, header.nameEnd))],
       opens: [.../* @__PURE__ */ new Set([...fileOpens, ...stack.flatMap((frame) => frame.opens)])]
     });
   }
@@ -8553,6 +8583,7 @@ function snapshotFromFiles(files) {
       proofHash: declaration.proofHash,
       containsSorry: declaration.containsSorry,
       unsafe: declaration.unsafe,
+      attributes: declaration.attributes,
       axioms: [...axioms].sort(),
       dependencies: [...dependencies].sort(),
       unsafeDependencies: [...unsafeDependencies].sort()
@@ -8566,7 +8597,7 @@ function snapshotFromFiles(files) {
 function analyzeRepository(baseFiles, headFiles, options = {}) {
   const base = snapshotFromFiles(baseFiles);
   const head = snapshotFromFiles(headFiles);
-  const diff = diffSnapshots(base, head);
+  const diff = diffSnapshots(base, head, { placeholders: options.placeholders });
   const providers = aggregateChecks(options.checks ?? []);
   const recommendation = recommend(diff, providers);
   const baseRef = options.baseRef ?? "base";
@@ -8650,11 +8681,30 @@ _Report truncated to fit GitHub's comment limit._
 function git(repository, args) {
   return (0, import_node_child_process2.execFileSync)("git", args, { cwd: repository, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).trim();
 }
+var StaleHeadError = class extends Error {
+};
+function hasCommit(repository, sha) {
+  try {
+    git(repository, ["cat-file", "-e", `${sha}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function analyzePullRequest(repository, event, options = {}) {
   const auth = options.token ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${options.token}`).toString("base64")}`] : [];
   git(repository, [...auth, "fetch", "--no-tags", "--quiet", "origin", `+refs/pull/${event.number}/head:refs/lemryn/head`]);
   git(repository, [...auth, "fetch", "--no-tags", "--quiet", "origin", event.baseSha]);
-  const head = git(repository, ["rev-parse", "refs/lemryn/head"]);
+  const head = event.headSha;
+  if (!hasCommit(repository, head)) {
+    try {
+      git(repository, [...auth, "fetch", "--no-tags", "--quiet", "origin", head]);
+    } catch {
+    }
+    if (!hasCommit(repository, head)) {
+      throw new StaleHeadError(`#${event.number}: head ${head.slice(0, 7)} is no longer available; a newer run will report on the current head`);
+    }
+  }
   const base = git(repository, ["merge-base", event.baseSha, head]);
   const changed = git(repository, ["diff", "--name-only", base, head]).split("\n");
   if (!changed.some((path) => path.endsWith(".lean"))) return null;
@@ -8664,6 +8714,7 @@ function analyzePullRequest(repository, event, options = {}) {
     headSha: head,
     staticOnly: true,
     repository: options.slug,
+    placeholders: options.placeholders,
     feedbackUrl: options.slug && options.feedbackBase ? reportFeedbackUrl(options.feedbackBase, { repository: options.slug, pull: event.number, sha: head }) : void 0
   });
 }
@@ -8690,7 +8741,7 @@ function annotationsFor(analysis) {
     const at = { file: declaration.file, line: declaration.line };
     if (declaration.type === "axiom") {
       notes.push({ ...at, title: "Lemryn: new axiom", message: `${declaration.fullName} is a new axiom.` });
-    } else if (declaration.containsSorry) {
+    } else if (analysis.diff.trust.newSorry.includes(declaration.fullName)) {
       notes.push({ ...at, title: "Lemryn: new sorry", message: `${declaration.fullName} is new and uses sorry.` });
     }
   }
@@ -8804,7 +8855,8 @@ async function scanOpenPullRequests(api, options) {
       const analysis = analyze(options.workspace, event, {
         slug: options.repository,
         feedbackBase: options.feedbackBase,
-        token: options.token
+        token: options.token,
+        placeholders: options.placeholders
       });
       if (!analysis) {
         results.push({ number: event.number, outcome: "no-lean" });
@@ -8813,6 +8865,10 @@ async function scanOpenPullRequests(api, options) {
       await upsertComment(api, options.repository, event.number, analysis.markdown, options.author);
       results.push({ number: event.number, outcome: "commented", status: analysis.recommendation.status });
     } catch (error) {
+      if (error instanceof StaleHeadError) {
+        results.push({ number: event.number, outcome: "stale" });
+        continue;
+      }
       results.push({ number: event.number, outcome: "failed", error: error instanceof Error ? error.message : String(error) });
     }
   }
@@ -8843,6 +8899,8 @@ async function main() {
   const feedback = input("feedback-url", "https://app.lemryn.com");
   const feedbackBase = feedback === "false" ? void 0 : feedback;
   const author = input("comment-author", "github-actions[bot]");
+  const list = (name) => input(name).split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
+  const placeholders = { attributes: list("placeholder-attributes"), nameSuffixes: list("placeholder-names") };
   if (input("mode", "pull-request") === "open-pull-requests") {
     const minutes = Number(input("lookback-minutes", "60"));
     const limit = Number(input("max-pull-requests", "25"));
@@ -8853,7 +8911,8 @@ async function main() {
       since: new Date(Date.now() - (Number.isFinite(minutes) ? minutes : 60) * 6e4),
       limit: Number.isFinite(limit) ? limit : 25,
       feedbackBase,
-      token
+      token,
+      placeholders
     });
     const rows = results.map(
       (result2) => `| #${result2.number} | ${result2.outcome}${result2.status ? ` (${result2.status.replaceAll("_", " ")})` : ""}${result2.error ? `: ${result2.error.slice(0, 120)}` : ""} |`
@@ -8881,7 +8940,15 @@ async function main() {
     }
   }
   const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
-  const analysis = analyzePullRequest(workspace, event, { slug: repository, feedbackBase, token });
+  let analysis;
+  try {
+    analysis = analyzePullRequest(workspace, event, { slug: repository, feedbackBase, token, placeholders });
+  } catch (error) {
+    if (!(error instanceof StaleHeadError)) throw error;
+    console.log(`Lemryn: ${error.message}`);
+    output("status", "SKIPPED");
+    return;
+  }
   if (!analysis) {
     console.log(`Lemryn: #${event.number} changes no .lean files; no report.`);
     output("status", "SKIPPED");
