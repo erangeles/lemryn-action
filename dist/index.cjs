@@ -7784,7 +7784,10 @@ function flagsFor(diff) {
     else if (declaration.containsSorry) flags.push({ label: "New `sorry`", ...at });
   }
   for (const declaration of diff.removed) flags.push({ label: "Removed", name: declaration.fullName, file: null, line: null });
-  return flags;
+  const rank = (label) => ["Negated", "Definition", "Statement", "New axiom", "Now uses axiom", "New `sorry`", "Removed"].findIndex(
+    (prefix) => label.startsWith(prefix)
+  );
+  return flags.map((flag, index) => ({ flag, index })).sort((a, b) => rank(a.flag.label) - rank(b.flag.label) || a.index - b.index).map(({ flag }) => flag);
 }
 var CONTEXT = 24;
 function flatten(text) {
@@ -7868,9 +7871,10 @@ function renderReport(input2) {
     for (const flag of flags.slice(0, MAX_FLAGGED)) {
       lines.push(`- **${flag.label}** \xB7 \`${flag.name}\`${location(flag, input2.repository, input2.headSha)}`);
       const change = flag.change;
-      if (change && change.statementChanged && diffs < MAX_STATEMENT_DIFFS) {
+      const bodyOnly = change && !change.statementChanged && change.proofChanged && DEFINITION_TYPES.has(change.after.type);
+      if (change && (change.statementChanged || bodyOnly) && diffs < MAX_STATEMENT_DIFFS) {
         diffs += 1;
-        const focus = focusChange(`${change.before.name} ${change.before.statement}`, `${change.after.name} ${change.after.statement}`);
+        const focus = bodyOnly ? focusChange(`${change.before.name} := ${change.before.proof}`, `${change.after.name} := ${change.after.proof}`) : focusChange(`${change.before.name} ${change.before.statement}`, `${change.after.name} ${change.after.statement}`);
         lines.push("  ```diff", `  - ${focus.before}`, `  + ${focus.after}`, "  ```");
       }
     }
