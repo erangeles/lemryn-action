@@ -60,45 +60,60 @@ jobs:
       - uses: erangeles/lemryn-action@v0
 ```
 
-`.github/workflows/lemryn-comment.yml`
+`.github/workflows/lemryn-comments.yml`
 
 ```yaml
-name: Lemryn comment
+name: Lemryn comments
 
 on:
-  workflow_run:
-    workflows: [Lemryn]
-    types: [completed]
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: lemryn-comments
+  cancel-in-progress: false
 
 jobs:
   comment:
-    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    name: Comment on open pull requests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      contents: read # read .lean files of the base branch and of pull request heads, as git objects
+      pull-requests: write # post or update the one Lemryn comment per pull request
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: erangeles/lemryn-action@v0
+        with:
+          mode: open-pull-requests
 ```
 
 ## Why two workflows, and why it is safe
 
 Most solution pull requests come from forks. A fork's `pull_request` run gets a read-only token,
-so it cannot comment, and GitHub blocks `pull_request_target` on public repositories by default.
-So the first workflow only analyzes, and the second, triggered by `workflow_run`, comments.
+so the first workflow only analyzes: it writes the report to the job summary and puts a warning on
+each flagged line.
 
-The second workflow runs your default branch's code with a token that can comment. It does not
-trust anything from the first run. It looks the pull request up through the API, requires the pull
-request's current head to be the commit the first run was for, and then reads the `.lean` files
-itself. Pull request code is fetched as git objects and parsed as text. It is never checked out,
-built, installed, or executed.
+The second workflow posts the comment. It runs on a **schedule** from your default branch, so no
+pull request event ever runs with its token. Each run lists open pull requests updated recently,
+skips those whose comment is already for their current commit, and reads the others' `.lean` files
+as git objects. Pull request code is never checked out, built, or executed. It passes zizmor with
+no findings, including `--persona=auditor`. (A `workflow_run` or `pull_request_target` trigger
+would comment sooner, but zizmor flags both as dangerous, and GitHub blocks `pull_request_target`
+on public repositories by default.)
 
-Many organizations require every action to be pinned to a commit hash (for example with [zizmor](https://docs.zizmor.sh/audits/#unpinned-uses)). Pin `erangeles/lemryn-action` to a release commit the same way: `erangeles/lemryn-action@<sha> # v0.2.1`.
+Comments arrive within about 10 minutes of a push. Run it right away from the Actions tab with
+**Run workflow** (`workflow_dispatch`).
+
+Many organizations require every action to be pinned to a commit hash (for example with
+[zizmor](https://docs.zizmor.sh/audits/#unpinned-uses)). Pin `erangeles/lemryn-action` to a
+release commit the same way: `erangeles/lemryn-action@<sha> # v0.5.0`.
 
 ## What it does not do
 
@@ -112,6 +127,9 @@ graph.
 | Input | Default | |
 |---|---|---|
 | `token` | `${{ github.token }}` | Token used to comment. Needs `pull-requests: write`. |
+| `mode` | `pull-request` | `open-pull-requests` for the scheduled workflow. |
+| `lookback-minutes` | `60` | Scheduled mode: window of recently updated pull requests. |
+| `max-pull-requests` | `25` | Scheduled mode: cap per run. |
 | `comment` | `auto` | `auto` comments from `workflow_run` and `pull_request_target` runs only. `true` always, `false` never. |
 | `annotations` | `true` | `false` skips the inline warnings. |
 | `feedback-url` | `https://app.lemryn.com` | Base URL for the 👍/👎 links. `false` removes them. |

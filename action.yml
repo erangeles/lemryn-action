@@ -5,6 +5,15 @@ branding:
   icon: check-square
   color: green
 inputs:
+  mode:
+    description: "\"pull-request\" (default) reports on the triggering pull request. \"open-pull-requests\" scans recently updated open pull requests, for a scheduled workflow."
+    default: pull-request
+  lookback-minutes:
+    description: "open-pull-requests mode: how far back to look for updated pull requests."
+    default: "60"
+  max-pull-requests:
+    description: "open-pull-requests mode: most pull requests to report on per run."
+    default: "25"
   token:
     description: "Token used to post the comment. The default GITHUB_TOKEN works with `pull-requests: write`."
     default: ${{ github.token }}

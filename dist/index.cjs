@@ -7709,6 +7709,9 @@ function shortHash(hash) {
 
 // packages/core/src/report.ts
 var REPORT_MARKER = "<!-- lemryn -->";
+function reportIsForHead(body, headSha) {
+  return body.includes(`<!-- lemryn-head: ${headSha} -->`);
+}
 var STATUS_LABEL = {
   PASS: "\u2713",
   FAIL: "\u2717",
@@ -7855,7 +7858,8 @@ function renderReport(input2) {
   ].filter(Boolean);
   const checks = input2.staticOnly ? "" : providers.length ? `checks: ${providers.map((provider) => `${provider.provider} ${STATUS_LABEL[provider.status]}`).join(", ")}` : "";
   const counts = [...bold.map((part) => `**${part}**`), ...plain, checks].filter(Boolean).join(" \xB7 ");
-  const lines = [REPORT_MARKER, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
+  const head = input2.headSha ? [`<!-- lemryn-head: ${input2.headSha} -->`] : [];
+  const lines = [REPORT_MARKER, ...head, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
   const flags = flagsFor(diff);
   if (flags.length === 0) {
     lines.push("No statement, definition, `sorry` or axiom changes. Nothing here needs a closer look.", "");
@@ -8643,8 +8647,9 @@ function git(repository, args) {
   return (0, import_node_child_process2.execFileSync)("git", args, { cwd: repository, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).trim();
 }
 function analyzePullRequest(repository, event, options = {}) {
-  git(repository, ["fetch", "--no-tags", "--quiet", "origin", `+refs/pull/${event.number}/head:refs/lemryn/head`]);
-  git(repository, ["fetch", "--no-tags", "--quiet", "origin", event.baseSha]);
+  const auth = options.token ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${options.token}`).toString("base64")}`] : [];
+  git(repository, [...auth, "fetch", "--no-tags", "--quiet", "origin", `+refs/pull/${event.number}/head:refs/lemryn/head`]);
+  git(repository, [...auth, "fetch", "--no-tags", "--quiet", "origin", event.baseSha]);
   const head = git(repository, ["rev-parse", "refs/lemryn/head"]);
   const base = git(repository, ["merge-base", event.baseSha, head]);
   const changed = git(repository, ["diff", "--name-only", base, head]).split("\n");
@@ -8755,6 +8760,60 @@ async function upsertComment(api, repository, number, body, author) {
   await api("PATCH", `/repos/${repository}/issues/comments/${existing}`, { body: fitComment(body) });
   return "updated";
 }
+async function recentlyUpdatedPulls(api, repository, since, limit) {
+  const found = [];
+  for (let page = 1; page <= 10 && found.length < limit; page += 1) {
+    const batch = await api(
+      "GET",
+      `/repos/${repository}/pulls?state=open&sort=updated&direction=desc&per_page=50&page=${page}`
+    );
+    for (const pull of batch) {
+      if (!pull.updated_at || new Date(pull.updated_at) < since) return found;
+      const event = fromPull(pull);
+      if (event) found.push(event);
+      if (found.length >= limit) return found;
+    }
+    if (batch.length < 50) break;
+  }
+  return found;
+}
+async function listComments(api, repository, number) {
+  const comments = [];
+  for (let page = 1; page <= 20; page += 1) {
+    const batch = await api("GET", `/repos/${repository}/issues/${number}/comments?per_page=100&page=${page}`);
+    comments.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return comments;
+}
+async function scanOpenPullRequests(api, options) {
+  const analyze = options.analyze ?? analyzePullRequest;
+  const results = [];
+  for (const event of await recentlyUpdatedPulls(api, options.repository, options.since, options.limit)) {
+    try {
+      const comments = await listComments(api, options.repository, event.number);
+      const own = comments.find((comment) => comment.body.includes(REPORT_MARKER) && comment.user?.login === options.author);
+      if (own && reportIsForHead(own.body, event.headSha)) {
+        results.push({ number: event.number, outcome: "current" });
+        continue;
+      }
+      const analysis = analyze(options.workspace, event, {
+        slug: options.repository,
+        feedbackBase: options.feedbackBase,
+        token: options.token
+      });
+      if (!analysis) {
+        results.push({ number: event.number, outcome: "no-lean" });
+        continue;
+      }
+      await upsertComment(api, options.repository, event.number, analysis.markdown, options.author);
+      results.push({ number: event.number, outcome: "commented", status: analysis.recommendation.status });
+    } catch (error) {
+      results.push({ number: event.number, outcome: "failed", error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return results;
+}
 
 // packages/action/src/main.ts
 function input(name, fallback = "") {
@@ -8777,6 +8836,31 @@ async function main() {
   const repository = process.env.GITHUB_REPOSITORY ?? "";
   const token = input("token");
   const api = githubApi(token, process.env.GITHUB_API_URL);
+  const feedback = input("feedback-url", "https://app.lemryn.com");
+  const feedbackBase = feedback === "false" ? void 0 : feedback;
+  const author = input("comment-author", "github-actions[bot]");
+  if (input("mode", "pull-request") === "open-pull-requests") {
+    const minutes = Number(input("lookback-minutes", "60"));
+    const limit = Number(input("max-pull-requests", "25"));
+    const results = await scanOpenPullRequests(api, {
+      workspace: process.env.GITHUB_WORKSPACE ?? process.cwd(),
+      repository,
+      author,
+      since: new Date(Date.now() - (Number.isFinite(minutes) ? minutes : 60) * 6e4),
+      limit: Number.isFinite(limit) ? limit : 25,
+      feedbackBase,
+      token
+    });
+    const rows = results.map(
+      (result2) => `| #${result2.number} | ${result2.outcome}${result2.status ? ` (${result2.status.replaceAll("_", " ")})` : ""}${result2.error ? `: ${result2.error.slice(0, 120)}` : ""} |`
+    );
+    summary(["### Lemryn", "", results.length ? "| Pull request | Result |\n|---|---|" : "No open pull requests updated in the window.", ...rows].join("\n"));
+    for (const result2 of results) console.log(`Lemryn: #${result2.number} ${result2.outcome}${result2.status ? ` ${result2.status}` : ""}${result2.error ? ` (${result2.error})` : ""}`);
+    const failed = results.filter((result2) => result2.outcome === "failed");
+    for (const result2 of failed) console.log(`::warning::Lemryn could not report on #${result2.number}: ${result2.error ?? "unknown error"}`);
+    if (failed.length > 0 && failed.length === results.length) process.exitCode = 1;
+    return;
+  }
   let event = null;
   if (eventName === "workflow_run") {
     const run = readWorkflowRun(payload);
@@ -8793,11 +8877,7 @@ async function main() {
     }
   }
   const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
-  const feedback = input("feedback-url", "https://app.lemryn.com");
-  const analysis = analyzePullRequest(workspace, event, {
-    slug: repository,
-    feedbackBase: feedback === "false" ? void 0 : feedback
-  });
+  const analysis = analyzePullRequest(workspace, event, { slug: repository, feedbackBase, token });
   if (!analysis) {
     console.log(`Lemryn: #${event.number} changes no .lean files; no report.`);
     output("status", "SKIPPED");
@@ -8818,7 +8898,6 @@ async function main() {
   const shouldComment = comment === "true" || comment === "auto" && eventName !== "pull_request";
   if (!shouldComment) return;
   if (!repository || !token) throw new Error("GITHUB_REPOSITORY and the token input are required to comment");
-  const author = input("comment-author", "github-actions[bot]");
   const result = await upsertComment(api, repository, event.number, analysis.markdown, author);
   console.log(`Lemryn: comment ${result} on #${event.number}`);
 }

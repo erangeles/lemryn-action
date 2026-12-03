@@ -7854,7 +7854,8 @@ function renderReport(input) {
   ].filter(Boolean);
   const checks = input.staticOnly ? "" : providers.length ? `checks: ${providers.map((provider) => `${provider.provider} ${STATUS_LABEL[provider.status]}`).join(", ")}` : "";
   const counts = [...bold.map((part) => `**${part}**`), ...plain, checks].filter(Boolean).join(" \xB7 ");
-  const lines = [REPORT_MARKER, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
+  const head = input.headSha ? [`<!-- lemryn-head: ${input.headSha} -->`] : [];
+  const lines = [REPORT_MARKER, ...head, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
   const flags = flagsFor(diff);
   if (flags.length === 0) {
     lines.push("No statement, definition, `sorry` or axiom changes. Nothing here needs a closer look.", "");
