@@ -8319,6 +8319,8 @@ function tryParseCommand(text, index) {
     return { kind: "end", name: name?.name ?? null };
   }
   if (word.word === "open") return { kind: "open", names: readOpenNames(text, word.end) };
+  if (word.word === "variable") return { kind: "variable" };
+  if (word.word === "include" || word.word === "omit") return { kind: word.word };
   if (BOUNDARY_WORDS.has(word.word)) return { kind: "boundary" };
   const declType = DECL_KEYWORDS[word.word];
   if (!declType) return null;
@@ -8347,6 +8349,82 @@ function readOpenNames(text, index) {
     cursor = skipInlineSpace(text, name.end);
   }
   return names2;
+}
+var CLOSERS = { "(": ")", "{": "}", "[": "]", "\u2983": "\u2984" };
+function leadingBinders(text) {
+  const binders = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    while (cursor < text.length && /\s/.test(text[cursor] ?? "")) cursor += 1;
+    const open = text[cursor] ?? "";
+    const close = CLOSERS[open];
+    if (!close) break;
+    let depth = 0;
+    let end = cursor;
+    for (; end < text.length; end += 1) {
+      if (text[end] === open) depth += 1;
+      else if (text[end] === close) {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    const inner = text.slice(cursor + 1, end);
+    const raw = text.slice(cursor, end + 1).replace(/\s+/g, " ").trim();
+    let colon = -1;
+    let level = 0;
+    for (let i = 0; i < inner.length; i += 1) {
+      const char = inner[i];
+      if (char === "(" || char === "{" || char === "[" || char === "\u2983") level += 1;
+      else if (char === ")" || char === "}" || char === "]" || char === "\u2984") level -= 1;
+      else if (level === 0 && char === ":" && inner[i + 1] !== "=") {
+        colon = i;
+        break;
+      }
+    }
+    const instance = open === "[";
+    const names2 = colon === -1 ? instance ? [] : inner.trim().split(/\s+/).filter(Boolean) : inner.slice(0, colon).trim().split(/\s+/).filter(Boolean);
+    binders.push({ text: raw, names: names2, instance });
+    cursor = end + 1;
+  }
+  return { binders, end: cursor };
+}
+function identifiersOf(text) {
+  const found = /* @__PURE__ */ new Set();
+  for (const match of text.matchAll(IDENTIFIER2)) {
+    found.add(match[0]);
+    found.add(match[0].split(".")[0] ?? match[0]);
+  }
+  return found;
+}
+function effectiveSignature(statement, variables, options = {}) {
+  const own = leadingBinders(statement);
+  const rest = statement.slice(own.end).trim();
+  if (variables.length === 0) return [...own.binders.map((binder) => binder.text), rest].join(" ").trim();
+  const ownNames = new Set(own.binders.flatMap((binder) => binder.names));
+  const mentioned = identifiersOf([...own.binders.map((binder) => binder.text), rest].join(" "));
+  for (const name of options.include ?? []) mentioned.add(name);
+  const omitted = new Set([...options.omit ?? []].map((entry) => entry.replace(/\s+/g, " ").trim()));
+  const candidates = variables.filter(
+    (binder) => (!binder.names.some((name) => ownNames.has(name)) || binder.instance) && !omitted.has(binder.text) && !binder.names.some((name) => omitted.has(name))
+  );
+  const included = /* @__PURE__ */ new Set();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    candidates.forEach((binder, index) => {
+      if (included.has(index)) return;
+      const named = binder.names.some((name) => mentioned.has(name));
+      const aboutIncluded = binder.instance && [...identifiersOf(binder.text)].some((name) => mentioned.has(name));
+      if (named || aboutIncluded) {
+        included.add(index);
+        for (const name of identifiersOf(binder.text)) mentioned.add(name);
+        grew = true;
+      }
+    });
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const binders = [...candidates.filter((_, index) => included.has(index)), ...own.binders].map((binder) => binder.text).filter((text) => seen.has(text) ? false : (seen.add(text), true));
+  return [...binders, rest].join(" ").trim();
 }
 function attributesIn(text) {
   const found = [];
@@ -8431,7 +8509,12 @@ function parseLeanSource(source, file) {
   const masked = maskNonCode(source);
   const commands = scanCommands(masked);
   const stack = [];
+  const fileIncluded = [];
+  let nextOnlyInclude = [];
+  let nextOnlyOmit = [];
   const fileOpens = [];
+  const fileVariables = [];
+  let nextOnlyVariables = [];
   const declarations = [];
   const anonymous = /* @__PURE__ */ new Map();
   let pendingAttributes = [];
@@ -8440,11 +8523,11 @@ function parseLeanSource(source, file) {
     if (!command) continue;
     const header = command.header;
     if (header.kind === "namespace") {
-      stack.push({ kind: "namespace", name: header.name, opens: [] });
+      stack.push({ kind: "namespace", name: header.name, opens: [], variables: [], included: [] });
       continue;
     }
     if (header.kind === "section") {
-      stack.push({ kind: "section", name: header.name, opens: [] });
+      stack.push({ kind: "section", name: header.name, opens: [], variables: [], included: [] });
       continue;
     }
     if (header.kind === "end") {
@@ -8455,12 +8538,41 @@ function parseLeanSource(source, file) {
       (stack.at(-1)?.opens ?? fileOpens).push(...header.names);
       continue;
     }
+    if (header.kind === "variable") {
+      const next2 = commands[index + 1];
+      const body = masked.slice(command.index, next2 ? next2.index : masked.length).replace(/^\s*variable/, "");
+      const scoped = /\sin\s*$/.test(body);
+      const binders = leadingBinders(body).binders;
+      if (scoped) nextOnlyVariables = binders;
+      else (stack.at(-1)?.variables ?? fileVariables).push(...binders);
+      continue;
+    }
+    if (header.kind === "include" || header.kind === "omit") {
+      const next2 = commands[index + 1];
+      const body = masked.slice(command.index, next2 ? next2.index : masked.length).replace(/^\s*(include|omit)/, "");
+      const scoped = /\sin\s*$/.test(body);
+      const words = body.replace(/\sin\s*$/, "");
+      const entries = [
+        ...leadingBinders(words.replace(/^[^[]*/, "")).binders.map((binder) => binder.text),
+        ...words.replace(/\[[^\]]*\]/g, " ").split(/\s+/).filter((word) => /^[^\s()[\]{}]+$/.test(word))
+      ];
+      if (header.kind === "include") {
+        if (scoped) nextOnlyInclude = entries;
+        else (stack.at(-1)?.included ?? fileIncluded).push(...entries);
+      } else if (scoped) nextOnlyOmit = entries;
+      continue;
+    }
     if (header.kind === "attribute") {
       const next2 = commands[index + 1];
       pendingAttributes.push(...attributesIn(masked.slice(command.index, next2 ? next2.index : masked.length)));
       continue;
     }
-    if (header.kind !== "declaration") pendingAttributes = [];
+    if (header.kind !== "declaration") {
+      pendingAttributes = [];
+      nextOnlyVariables = [];
+      nextOnlyInclude = [];
+      nextOnlyOmit = [];
+    }
     if (header.kind === "boundary") continue;
     if (header.kind !== "declaration") continue;
     const next = commands[index + 1];
@@ -8472,7 +8584,15 @@ function parseLeanSource(source, file) {
     const statementMasked = masked.slice(header.nameEnd, statementEnd);
     const proofMasked = masked.slice(proofStart, bodyEnd);
     const namespaceName = currentNamespace(stack);
-    const statementHash = sha256(canonicalStatement(normalizeWhitespace(statementMasked)));
+    const inScope = [...fileVariables, ...stack.flatMap((frame) => frame.variables), ...nextOnlyVariables];
+    const include = [...fileIncluded, ...stack.flatMap((frame) => frame.included), ...nextOnlyInclude];
+    const omit = nextOnlyOmit;
+    nextOnlyVariables = [];
+    nextOnlyInclude = [];
+    nextOnlyOmit = [];
+    const statementHash = sha256(
+      canonicalStatement(normalizeWhitespace(effectiveSignature(statementMasked, inScope, { include, omit })))
+    );
     let shortName = header.name;
     if (!shortName) {
       const base = `${header.declType}@${file}:${statementHash.slice(0, 8)}`;
@@ -8630,21 +8750,36 @@ function analyzeSources(baseFiles, headFiles, options = {}) {
 // packages/core/src/files.ts
 var import_node_child_process = require("node:child_process");
 function readLeanRevision(repository, revision) {
-  const listing = (0, import_node_child_process.execFileSync)("git", ["ls-tree", "-r", "--name-only", revision], {
+  const listing = (0, import_node_child_process.execFileSync)("git", ["ls-tree", "-r", "-z", revision], {
     cwd: repository,
-    encoding: "utf8"
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024
   });
-  const paths = listing.split("\n").map((line) => line.trim()).filter(
-    (filePath) => filePath.endsWith(".lean") && !filePath.startsWith(".lake/") && !filePath.startsWith("lake-packages/") && !filePath.includes("/.lake/")
-  ).sort();
-  return paths.map((filePath) => ({
-    path: filePath,
-    source: (0, import_node_child_process.execFileSync)("git", ["show", `${revision}:${filePath}`], {
-      cwd: repository,
-      encoding: "utf8",
-      maxBuffer: 32 * 1024 * 1024
-    })
-  }));
+  const entries = listing.split("\0").map((line) => {
+    const tab = line.indexOf("	");
+    const [, type, sha] = line.slice(0, tab).split(" ");
+    return { type, sha, path: line.slice(tab + 1) };
+  }).filter(
+    (entry) => entry.type === "blob" && entry.sha && entry.path.endsWith(".lean") && !entry.path.startsWith(".lake/") && !entry.path.startsWith("lake-packages/") && !entry.path.includes("/.lake/")
+  ).sort((left, right) => left.path.localeCompare(right.path));
+  if (entries.length === 0) return [];
+  const output2 = (0, import_node_child_process.execFileSync)("git", ["cat-file", "--batch"], {
+    cwd: repository,
+    input: `${entries.map((entry) => entry.sha).join("\n")}
+`,
+    maxBuffer: 2 * 1024 * 1024 * 1024
+  });
+  const files = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const headerEnd = output2.indexOf(10, offset);
+    const header = output2.subarray(offset, headerEnd).toString("utf8").split(" ");
+    const size = Number(header[2]);
+    const bodyStart = headerEnd + 1;
+    files.push({ path: entry.path, source: output2.subarray(bodyStart, bodyStart + size).toString("utf8") });
+    offset = bodyStart + size + 1;
+  }
+  return files;
 }
 
 // packages/core/src/workflows.ts
