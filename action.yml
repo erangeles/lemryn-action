@@ -20,6 +20,9 @@ inputs:
   placeholder-names:
     description: "Name endings whose new declarations may be sorry, e.g. \".answer\"."
     default: ""
+  placeholder-paths:
+    description: "File globs whose new declarations may be sorry, e.g. \"Suggested.lean\" or \"**/Targets/*.lean\"."
+    default: ""
   token:
     description: "Token used to post the comment. The default GITHUB_TOKEN works with `pull-requests: write`."
     default: ${{ github.token }}

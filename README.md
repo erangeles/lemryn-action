@@ -128,6 +128,8 @@ expected `sorry`" instead. `sorry` added to an existing declaration is always re
         with:
           placeholder-attributes: category research open, category research solved
           placeholder-names: .answer
+          # or, when targets live in their own files:
+          # placeholder-paths: Suggested.lean
 ```
 
 ## Which revision
@@ -154,6 +156,7 @@ graph.
 | `max-pull-requests` | `25` | Scheduled mode: cap per run. |
 | `placeholder-attributes` | | New declarations with these attributes may use `sorry`. |
 | `placeholder-names` | | New declarations ending in these names may use `sorry`. |
+| `placeholder-paths` | | New declarations in files matching these globs may use `sorry` (e.g. `Suggested.lean`). |
 | `comment` | `auto` | `auto` comments from `workflow_run` and `pull_request_target` runs only. `true` always, `false` never. |
 | `annotations` | `true` | `false` skips the inline warnings. |
 | `feedback-url` | `https://app.lemryn.com` | Base URL for the 👍/👎 links. `false` removes them. |

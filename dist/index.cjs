@@ -7497,12 +7497,18 @@ function isRenameOnly(change, moves) {
 function isProofOnly(change) {
   return PROOF_IRRELEVANT.has(change.after.type) && !change.typeChanged && !change.statementChanged && !change.sorryAdded && !change.sorryRemoved && change.axiomsAdded.length === 0 && change.axiomsRemoved.length === 0;
 }
+function globMatches(pattern, file) {
+  const target = pattern.includes("/") ? file : file.split("/").at(-1) ?? file;
+  const source = pattern.split("**").map((part) => part.split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
+  return new RegExp(`^${source.replace(/\.\*\//g, "(?:.*/)?")}$`).test(target);
+}
 function isExpectedPlaceholder(declaration, rule) {
   if (!rule || !declaration.containsSorry) return false;
   const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
   const attributes = (declaration.attributes ?? []).map(normalize);
   if ((rule.attributes ?? []).some((pattern) => attributes.some((text) => text.includes(normalize(pattern))))) return true;
-  return (rule.nameSuffixes ?? []).some((suffix) => suffix && declaration.fullName.endsWith(suffix));
+  if ((rule.nameSuffixes ?? []).some((suffix) => suffix && declaration.fullName.endsWith(suffix))) return true;
+  return (rule.paths ?? []).some((pattern) => pattern && globMatches(pattern.trim(), declaration.file));
 }
 function diffSnapshots(base, head, options = {}) {
   const baseDeclarations = byIdentity(base);
@@ -9035,7 +9041,11 @@ async function main() {
   const feedbackBase = feedback === "false" ? void 0 : feedback;
   const author = input("comment-author", "github-actions[bot]");
   const list = (name) => input(name).split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
-  const placeholders = { attributes: list("placeholder-attributes"), nameSuffixes: list("placeholder-names") };
+  const placeholders = {
+    attributes: list("placeholder-attributes"),
+    nameSuffixes: list("placeholder-names"),
+    paths: list("placeholder-paths")
+  };
   if (input("mode", "pull-request") === "open-pull-requests") {
     const minutes = Number(input("lookback-minutes", "60"));
     const limit = Number(input("max-pull-requests", "25"));

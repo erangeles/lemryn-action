@@ -7496,12 +7496,18 @@ function isRenameOnly(change, moves) {
 function isProofOnly(change) {
   return PROOF_IRRELEVANT.has(change.after.type) && !change.typeChanged && !change.statementChanged && !change.sorryAdded && !change.sorryRemoved && change.axiomsAdded.length === 0 && change.axiomsRemoved.length === 0;
 }
+function globMatches(pattern, file) {
+  const target = pattern.includes("/") ? file : file.split("/").at(-1) ?? file;
+  const source = pattern.split("**").map((part) => part.split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
+  return new RegExp(`^${source.replace(/\.\*\//g, "(?:.*/)?")}$`).test(target);
+}
 function isExpectedPlaceholder(declaration, rule) {
   if (!rule || !declaration.containsSorry) return false;
   const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
   const attributes = (declaration.attributes ?? []).map(normalize);
   if ((rule.attributes ?? []).some((pattern) => attributes.some((text) => text.includes(normalize(pattern))))) return true;
-  return (rule.nameSuffixes ?? []).some((suffix) => suffix && declaration.fullName.endsWith(suffix));
+  if ((rule.nameSuffixes ?? []).some((suffix) => suffix && declaration.fullName.endsWith(suffix))) return true;
+  return (rule.paths ?? []).some((pattern) => pattern && globMatches(pattern.trim(), declaration.file));
 }
 function diffSnapshots(base, head, options = {}) {
   const baseDeclarations = byIdentity(base);
