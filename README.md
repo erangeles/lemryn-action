@@ -113,6 +113,12 @@ on public repositories by default.)
 Comments arrive within about 10 minutes of a push. Run it right away from the Actions tab with
 **Run workflow** (`workflow_dispatch`).
 
+Comments are best effort. Each run considers at most `max-pull-requests` (25) open pull requests
+updated in the last `lookback-minutes` (60), newest first, then skips those already reported at
+their current head and those without `.lean` changes. A pull request can age out of that window
+without a comment, for example when many are updated at once; manual runs use the same limits.
+The read-only workflow always writes the report to its job summary.
+
 Many organizations require every action to be pinned to a commit hash (for example with
 [zizmor](https://docs.zizmor.sh/audits/#unpinned-uses)). Pin `erangeles/lemryn-action` to a
 release commit the same way: `erangeles/lemryn-action@<sha> # v0.6.0`.
