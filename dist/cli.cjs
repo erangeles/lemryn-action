@@ -5322,10 +5322,10 @@ var require_cst_scalar = __commonJS({
         case "|":
         case ">": {
           const he = source.indexOf("\n");
-          const head = source.substring(0, he);
+          const head2 = source.substring(0, he);
           const body = source.substring(he + 1) + "\n";
           const props = [
-            { type: "block-scalar-header", offset, indent, source: head }
+            { type: "block-scalar-header", offset, indent, source: head2 }
           ];
           if (!addEndtoBlockProps(props, end))
             props.push({ type: "newline", offset: -1, indent, source: "\n" });
@@ -5385,19 +5385,19 @@ var require_cst_scalar = __commonJS({
     }
     function setBlockScalarValue(token, source) {
       const he = source.indexOf("\n");
-      const head = source.substring(0, he);
+      const head2 = source.substring(0, he);
       const body = source.substring(he + 1) + "\n";
       if (token.type === "block-scalar") {
         const header = token.props[0];
         if (header.type !== "block-scalar-header")
           throw new Error("Invalid block scalar header");
-        header.source = head;
+        header.source = head2;
         token.source = body;
       } else {
         const { offset } = token;
         const indent = "indent" in token ? token.indent : -1;
         const props = [
-          { type: "block-scalar-header", offset, indent, source: head }
+          { type: "block-scalar-header", offset, indent, source: head2 }
         ];
         if (!addEndtoBlockProps(props, "end" in token ? token.end : void 0))
           props.push({ type: "newline", offset: -1, indent, source: "\n" });
@@ -7419,9 +7419,9 @@ function reverseGraph(declarations) {
   }
   return graph;
 }
-function blastRadius(base, head, origins) {
-  const headNames = new Set(head.declarations.map((declaration) => declaration.fullName));
-  const headGraph = reverseGraph(head.declarations);
+function blastRadius(base, head2, origins) {
+  const headNames = new Set(head2.declarations.map((declaration) => declaration.fullName));
+  const headGraph = reverseGraph(head2.declarations);
   const baseGraph = reverseGraph(base.declarations);
   const originSet = new Set(origins);
   const distance = /* @__PURE__ */ new Map();
@@ -7509,14 +7509,14 @@ function isExpectedPlaceholder(declaration, rule) {
   if ((rule.nameSuffixes ?? []).some((suffix) => suffix && declaration.fullName.endsWith(suffix))) return true;
   return (rule.paths ?? []).some((pattern) => pattern && globMatches(pattern.trim(), declaration.file));
 }
-function diffSnapshots(base, head, options = {}) {
+function diffSnapshots(base, head2, options = {}) {
   const baseDeclarations = byIdentity(base);
-  const headDeclarations = byIdentity(head);
+  const headDeclarations = byIdentity(head2);
   const added = [];
   const removed = [];
   const changed = [];
   let unchanged = 0;
-  for (const declaration of head.declarations) {
+  for (const declaration of head2.declarations) {
     const previous = baseDeclarations.get(declarationIdentity(declaration));
     if (!previous) {
       added.push(declaration);
@@ -7585,7 +7585,7 @@ function diffSnapshots(base, head, options = {}) {
     // A change that only follows a moved declaration to its new name reaches nothing either.
     ...changed.filter((change) => !isProofOnly(change) && !change.renameOnly).map((change) => change.after.fullName)
   ];
-  const radius = blastRadius(base, head, origins);
+  const radius = blastRadius(base, head2, origins);
   return {
     unchanged,
     added,
@@ -7804,29 +7804,159 @@ var CONTEXT = 24;
 function flatten(text) {
   return text.replace(/\s+/g, " ").trim();
 }
-function focusChange(before, after) {
-  const a = flatten(before);
-  const b = flatten(after);
+var TOKEN = /«[^»]*»|[\p{L}_][\p{L}\p{N}_']*[!?]?(?:\.(?:[\p{L}_][\p{L}\p{N}_']*[!?]?|\d+))*|\d+(?:\.\d+)?|[-!#$%&*+/<=>@\\^|~:;.?]+|\s+|./gsu;
+function tokenize(text) {
+  return text.match(TOKEN) ?? [];
+}
+var MAX_LCS_CELLS = 4e6;
+function words(text) {
+  const out = [];
+  let lead = "";
+  for (const token of tokenize(text)) {
+    if (/^\s+$/.test(token)) lead += token;
+    else {
+      out.push({ lead, text: token });
+      lead = "";
+    }
+  }
+  return out;
+}
+function editScript(a, b) {
+  const ops = [];
+  const push = (equal, left, right) => {
+    const last = ops.at(-1);
+    if (last && last.equal === equal) {
+      last.a.push(...left);
+      last.b.push(...right);
+    } else ops.push({ equal, a: [...left], b: [...right] });
+  };
   let prefix = 0;
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+  while (prefix < a.length && prefix < b.length && a[prefix].text === b[prefix].text) prefix += 1;
   let suffix = 0;
-  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) {
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix].text === b[b.length - 1 - suffix].text) {
     suffix += 1;
   }
-  let start = Math.max(0, prefix - CONTEXT);
-  if (start > 0) start = Math.max(0, a.lastIndexOf(" ", start) + 1);
-  const cut = (text) => {
-    let end = Math.min(text.length, text.length - suffix + CONTEXT);
-    if (end < text.length) {
-      const space = text.indexOf(" ", end);
-      end = space === -1 ? text.length : space;
+  push(true, a.slice(0, prefix), b.slice(0, prefix));
+  const midA = a.slice(prefix, a.length - suffix);
+  const midB = b.slice(prefix, b.length - suffix);
+  const n = midA.length;
+  const m = midB.length;
+  if (n * m > MAX_LCS_CELLS) push(false, midA, midB);
+  else {
+    const width = m + 1;
+    const lengths = new Uint32Array((n + 1) * width);
+    for (let i2 = n - 1; i2 >= 0; i2 -= 1) {
+      for (let j2 = m - 1; j2 >= 0; j2 -= 1) {
+        lengths[i2 * width + j2] = midA[i2].text === midB[j2].text ? lengths[(i2 + 1) * width + j2 + 1] + 1 : Math.max(lengths[(i2 + 1) * width + j2], lengths[i2 * width + j2 + 1]);
+      }
     }
-    let excerpt = text.slice(start, end);
-    if (excerpt.length > STATEMENT_PREVIEW) excerpt = `${excerpt.slice(0, STATEMENT_PREVIEW)}\u2026`;
-    else if (end < text.length) excerpt = `${excerpt} \u2026`;
-    return start > 0 ? `\u2026 ${excerpt}` : excerpt;
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (midA[i].text === midB[j].text) push(true, [midA[i++]], [midB[j++]]);
+      else if (lengths[(i + 1) * width + j] >= lengths[i * width + j + 1]) push(false, [midA[i++]], []);
+      else push(false, [], [midB[j++]]);
+    }
+    push(false, midA.slice(i), midB.slice(j));
+  }
+  push(true, a.slice(a.length - suffix), b.slice(b.length - suffix));
+  const script = ops.filter((op) => op.a.length || op.b.length);
+  const merged = [];
+  script.forEach((op, index) => {
+    const between = index > 0 && index < script.length - 1;
+    const symbol = op.equal && op.a.length === 1 && /^[()[\]{}⟨⟩⦃⦄:,]$/u.test(op.a[0].text);
+    const last = merged.at(-1);
+    if (last && !last.equal && (!op.equal || between && symbol)) {
+      last.a.push(...op.a);
+      last.b.push(...op.b);
+    } else merged.push({ equal: op.equal, a: [...op.a], b: [...op.b] });
+  });
+  return merged;
+}
+function sideSegments(ops, side) {
+  const out = [];
+  const add = (text, changed) => {
+    const last = out.at(-1);
+    if (last && last.changed === changed && (text || !changed)) last.text += text;
+    else out.push({ text, changed });
   };
-  return { before: cut(a), after: cut(b) };
+  for (const op of ops) {
+    const tokens = op[side];
+    if (!tokens.length) {
+      if (!op.equal) add("", true);
+      continue;
+    }
+    if (op.equal) add(tokens.map((token) => token.lead + token.text).join(""), false);
+    else {
+      add(tokens[0].lead, false);
+      add(tokens.map((token, index) => (index ? token.lead : "") + token.text).join(""), true);
+    }
+  }
+  return out.filter((part, index) => part.text || part.changed && out[index - 1]?.changed !== true);
+}
+function tail(text, size) {
+  if (text.length <= size) return text;
+  const space = text.lastIndexOf(" ", text.length - size);
+  return space === -1 ? text : text.slice(space + 1);
+}
+function head(text, size) {
+  if (text.length <= size) return text;
+  const space = text.indexOf(" ", size);
+  return space === -1 ? text : text.slice(0, space);
+}
+function trim(parts) {
+  const out = [];
+  const anyChange = parts.some((part) => part.changed);
+  parts.forEach((part, index) => {
+    if (part.changed || !anyChange) {
+      out.push({ ...part });
+      return;
+    }
+    const first = index === 0;
+    const last = index === parts.length - 1;
+    let text = part.text;
+    if (first) {
+      const kept = tail(text, CONTEXT);
+      text = kept.length < text.length ? `\u2026 ${kept}` : text;
+    } else if (last) {
+      const kept = head(text, CONTEXT);
+      text = kept.length < text.length ? `${kept} \u2026` : text;
+    } else if (text.length > 2 * CONTEXT + 3) {
+      const left = head(text, CONTEXT);
+      const right = tail(text, CONTEXT);
+      if (left.length + right.length + 3 < text.length) text = [left, "\u2026", right].filter(Boolean).join(" ");
+    }
+    out.push({ text, changed: false });
+  });
+  let room = STATEMENT_PREVIEW;
+  const capped2 = [];
+  for (const part of out) {
+    if (part.text.length <= room) {
+      capped2.push(part);
+      room -= part.text.length;
+      continue;
+    }
+    capped2.push({ text: `${Array.from(part.text).slice(0, room).join("")}\u2026`, changed: part.changed });
+    break;
+  }
+  return capped2.filter((part) => part.text.length > 0);
+}
+function focusChange(before, after) {
+  const ops = editScript(words(flatten(before)), words(flatten(after)));
+  const beforeParts = trim(sideSegments(ops, "a"));
+  const afterParts = trim(sideSegments(ops, "b"));
+  const plain = (parts) => parts.map((part) => part.text).join("");
+  return { before: plain(beforeParts), after: plain(afterParts), beforeParts, afterParts };
+}
+function escapeHtml(text) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+function excerptHtml(parts, removed) {
+  return parts.map((part) => {
+    const text = escapeHtml(part.text);
+    if (!part.changed) return text;
+    return removed ? `<del><mark>${text}</mark></del>` : `<mark>${text}</mark>`;
+  }).join("");
 }
 function count(n, one, many) {
   return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -7873,8 +8003,8 @@ function renderReport(input) {
   ].filter(Boolean);
   const checks = input.staticOnly ? "" : providers.length ? `checks: ${providers.map((provider) => `${provider.provider} ${STATUS_LABEL[provider.status]}`).join(", ")}` : "";
   const counts = [...bold.map((part) => `**${part}**`), ...plain, checks].filter(Boolean).join(" \xB7 ");
-  const head = input.headSha ? [`<!-- lemryn-head: ${input.headSha} -->`] : [];
-  const lines = [REPORT_MARKER, ...head, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
+  const head2 = input.headSha ? [`<!-- lemryn-head: ${input.headSha} -->`] : [];
+  const lines = [REPORT_MARKER, ...head2, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
   const flags = flagsFor(diff);
   if (flags.length === 0) {
     lines.push("No statement, definition, `sorry` or axiom changes. Nothing here needs a closer look.", "");
@@ -7887,7 +8017,7 @@ function renderReport(input) {
       if (change && (change.statementChanged || bodyOnly) && diffs < MAX_STATEMENT_DIFFS) {
         diffs += 1;
         const focus = bodyOnly ? focusChange(`${change.before.name} := ${change.before.proof}`, `${change.after.name} := ${change.after.proof}`) : focusChange(`${change.before.name} ${change.before.statement}`, `${change.after.name} ${change.after.statement}`);
-        lines.push("  ```diff", `  - ${focus.before}`, `  + ${focus.after}`, "  ```");
+        lines.push(`  <pre>- ${excerptHtml(focus.beforeParts, true)}`, `  + ${excerptHtml(focus.afterParts, false)}</pre>`);
       }
     }
     if (flags.length > MAX_FLAGGED) lines.push(`- \u2026and ${flags.length - MAX_FLAGGED} more under Details`);
@@ -8553,10 +8683,10 @@ function parseLeanSource(source, file) {
       const next2 = commands[index + 1];
       const body = masked.slice(command.index, next2 ? next2.index : masked.length).replace(/^\s*(include|omit)/, "");
       const scoped = /\sin\s*$/.test(body);
-      const words = body.replace(/\sin\s*$/, "");
+      const words2 = body.replace(/\sin\s*$/, "");
       const entries = [
-        ...leadingBinders(words.replace(/^[^[]*/, "")).binders.map((binder) => binder.text),
-        ...words.replace(/\[[^\]]*\]/g, " ").split(/\s+/).filter((word) => /^[^\s()[\]{}]+$/.test(word))
+        ...leadingBinders(words2.replace(/^[^[]*/, "")).binders.map((binder) => binder.text),
+        ...words2.replace(/\[[^\]]*\]/g, " ").split(/\s+/).filter((word) => /^[^\s()[\]{}]+$/.test(word))
       ];
       if (header.kind === "include") {
         if (scoped) nextOnlyInclude = entries;
@@ -8718,8 +8848,8 @@ function snapshotFromFiles(files) {
 // packages/core/src/analyze.ts
 function analyzeRepository(baseFiles, headFiles, options = {}) {
   const base = snapshotFromFiles(baseFiles);
-  const head = snapshotFromFiles(headFiles);
-  const diff = diffSnapshots(base, head, { placeholders: options.placeholders });
+  const head2 = snapshotFromFiles(headFiles);
+  const diff = diffSnapshots(base, head2, { placeholders: options.placeholders });
   const providers = aggregateChecks(options.checks ?? []);
   const recommendation = recommend(diff, providers);
   const baseRef = options.baseRef ?? "base";
@@ -8743,7 +8873,7 @@ function analyzeRepository(baseFiles, headFiles, options = {}) {
       repository: options.repository
     })
   };
-  return { analysis, base, head };
+  return { analysis, base, head: head2 };
 }
 function analyzeSources(baseFiles, headFiles, options = {}) {
   return analyzeRepository(baseFiles, headFiles, options).analysis;
@@ -8855,9 +8985,9 @@ function parseArgs(argv) {
       throw new Error(`unknown option ${arg}`);
     } else if (arg) positional.push(arg);
   }
-  const [base, head] = positional;
-  if (!base || !head) throw new Error(usage());
-  return { json, markdown, repo, base, head };
+  const [base, head2] = positional;
+  if (!base || !head2) throw new Error(usage());
+  return { json, markdown, repo, base, head: head2 };
 }
 function isDirectory(path) {
   return (0, import_node_fs2.existsSync)(path) && (0, import_node_fs2.statSync)(path).isDirectory();
