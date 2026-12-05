@@ -8389,7 +8389,12 @@ function leadingBinders(text) {
     }
     const instance = open === "[";
     const names2 = colon === -1 ? instance ? [] : inner.trim().split(/\s+/).filter(Boolean) : inner.slice(0, colon).trim().split(/\s+/).filter(Boolean);
-    binders.push({ text: raw, names: names2, instance });
+    if (!instance && colon !== -1 && names2.length > 1) {
+      const type = inner.slice(colon + 1).replace(/\s+/g, " ").trim();
+      for (const name of names2) binders.push({ text: `${open}${name} : ${type}${close}`, names: [name], instance });
+    } else {
+      binders.push({ text: raw, names: names2, instance });
+    }
     cursor = end + 1;
   }
   return { binders, end: cursor };
@@ -8413,6 +8418,7 @@ function effectiveSignature(statement, variables, options = {}) {
   const candidates = variables.filter(
     (binder) => (!binder.names.some((name) => ownNames.has(name)) || binder.instance) && !omitted.has(binder.text) && !binder.names.some((name) => omitted.has(name))
   );
+  const variableNames = new Set(candidates.flatMap((binder) => binder.names));
   const included = /* @__PURE__ */ new Set();
   let grew = true;
   while (grew) {
@@ -8420,7 +8426,8 @@ function effectiveSignature(statement, variables, options = {}) {
     candidates.forEach((binder, index) => {
       if (included.has(index)) return;
       const named = binder.names.some((name) => mentioned.has(name));
-      const aboutIncluded = binder.instance && [...identifiersOf(binder.text)].some((name) => mentioned.has(name));
+      const about = [...identifiersOf(binder.text)].filter((name) => variableNames.has(name));
+      const aboutIncluded = binder.instance && about.length > 0 && about.every((name) => mentioned.has(name));
       if (named || aboutIncluded) {
         included.add(index);
         for (const name of identifiersOf(binder.text)) mentioned.add(name);
