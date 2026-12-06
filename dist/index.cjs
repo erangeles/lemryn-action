@@ -9524,19 +9524,33 @@ async function scanOpenPullRequests(api, options) {
 
 // packages/action/src/digest.ts
 var import_node_child_process3 = require("node:child_process");
-async function recentlyMergedPulls(api, repository, since, limit) {
+async function recentlyMergedPulls(api, repository, since, limit, base) {
   const found = [];
   for (let page = 1; page <= 20 && found.length < limit; page += 1) {
     const batch = await api("GET", `/repos/${repository}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
     for (const pull of batch) {
       if (pull.updated_at && new Date(pull.updated_at) < since) return found;
       if (!pull.merged_at || !pull.merge_commit_sha || new Date(pull.merged_at) < since) continue;
+      if (base && pull.base?.ref && pull.base.ref !== base) continue;
       found.push({ number: pull.number, title: pull.title ?? "", mergedAt: pull.merged_at, mergeSha: pull.merge_commit_sha });
       if (found.length >= limit) return found;
     }
     if (batch.length < 100) break;
   }
   return found;
+}
+function onFirstParentHistory(repository, pulls, ref = "HEAD") {
+  if (pulls.length === 0) return pulls;
+  const oldest = pulls.reduce((min, pull) => pull.mergedAt < min ? pull.mergedAt : min, pulls[0].mergedAt);
+  const since = new Date(new Date(oldest).getTime() - 36e5).toISOString();
+  let line;
+  try {
+    line = new Set(git2(repository, ["rev-list", "--first-parent", `--since=${since}`, ref]).split("\n").filter(Boolean));
+  } catch {
+    return pulls;
+  }
+  if (line.size === 0) return pulls;
+  return pulls.filter((pull) => line.has(pull.mergeSha));
 }
 function git2(repository, args) {
   return (0, import_node_child_process3.execFileSync)("git", args, { cwd: repository, encoding: "utf8", maxBuffer: 1 << 28 }).trim();
@@ -9563,6 +9577,7 @@ function analyzeMerge(repository, pull, options) {
 function plural(n, one, many = `${one}s`) {
   return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 }
+var DIGEST_LISTED = 25;
 function renderDigest(entries, options) {
   const date = (options.date ?? /* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const link = (pull) => `[#${pull.number}](https://github.com/${options.repository}/pull/${pull.number})`;
@@ -9585,8 +9600,9 @@ function renderDigest(entries, options) {
     lines.push("");
   }
   if (meaning.length) {
-    lines.push("### What changed meaning", "");
-    for (const entry of meaning) {
+    const ranked = [...meaning].sort((a, b) => b.analysis.diff.blastRadius.total - a.analysis.diff.blastRadius.total);
+    lines.push(meaning.length > DIGEST_LISTED ? `### What changed meaning (top ${DIGEST_LISTED} of ${meaning.length}, by what depends on them)` : "### What changed meaning", "");
+    for (const entry of ranked.slice(0, DIGEST_LISTED)) {
       const diff = entry.analysis.diff;
       const real = diff.changed.filter((change) => !change.renameOnly);
       const statements = real.filter((change) => change.statementChanged && !DEFINITION_TYPES.has(change.after.type));
@@ -9601,6 +9617,14 @@ function renderDigest(entries, options) {
       ].filter(Boolean);
       const names2 = [...statements, ...definitions].slice(0, 3).map((change) => `\`${change.after.fullName}\``);
       lines.push(`- ${link(entry.pull)} ${entry.pull.title}: ${parts.join(", ")}${names2.length ? ` (${names2.join(", ")}${statements.length + definitions.length > 3 ? ", \u2026" : ""})` : ""}`);
+    }
+    if (meaning.length > DIGEST_LISTED) {
+      const rest = ranked.slice(DIGEST_LISTED);
+      const changes = rest.reduce(
+        (sum, entry) => sum + entry.analysis.diff.changed.filter((change) => !change.renameOnly && (change.statementChanged || DEFINITION_TYPES.has(change.after.type) && change.proofChanged)).length,
+        0
+      );
+      lines.push(`- \u2026and ${plural(rest.length, "more pull request")} changing ${plural(changes, "statement or definition", "statements or definitions")}, each reaching fewer results.`);
     }
     lines.push("");
   }
@@ -9662,8 +9686,12 @@ async function main() {
     const hours = Number(input("digest-hours", "24"));
     const window = Number.isFinite(hours) && hours > 0 ? hours : 24;
     const limit = Number(input("max-pull-requests", "500"));
-    const pulls = await recentlyMergedPulls(api, repository, new Date(Date.now() - window * 36e5), Number.isFinite(limit) ? limit : 500);
+    const branch = input("digest-branch") || (await api("GET", `/repos/${repository}`)).default_branch;
     const workspace2 = process.env.GITHUB_WORKSPACE ?? process.cwd();
+    const pulls = onFirstParentHistory(
+      workspace2,
+      await recentlyMergedPulls(api, repository, new Date(Date.now() - window * 36e5), Number.isFinite(limit) ? limit : 500, branch)
+    );
     const entries = [];
     for (const pull of pulls) {
       try {

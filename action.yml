@@ -40,6 +40,9 @@ inputs:
     description: "merged-digest mode: how many hours back to summarise."
     required: false
     default: "24"
+  digest-branch:
+    description: "merged-digest mode: count only pull requests merged into this branch. Default: the repository's default branch."
+    required: false
   digest-webhook:
     description: "merged-digest mode: a Slack-compatible incoming webhook URL (Slack, Zulip's Slack integration, Discord's /slack endpoint) to post the digest to. Pass it from a secret."
     required: false
