@@ -9050,7 +9050,7 @@ function parseLeanSource(source, file) {
       statementHash,
       proofHash: sha256(
         normalizeWhitespace(
-          eraseUniverses(header.declType in PROOF_KINDS ? proofMasked : maskEmbeddedProofs(proofMasked))
+          eraseUniverses(header.declType in PROOF_KINDS ? proofMasked : maskEmbeddedProofs(proofMasked, proofStart - masked.lastIndexOf("\n", proofStart - 1) - 1))
         )
       ),
       containsSorry: /\bsorry\b/.test(`${statementMasked}
@@ -9065,28 +9065,40 @@ ${proofMasked}`),
   return declarations;
 }
 var PROOF_KINDS = { theorem: true, lemma: true, example: true };
+var BINDER = /[∀∃ΣΠ∑∏⋃⋂⨆⨅]/u;
+var LIST_TACTIC = /^[ \t]*(?:[·.][ \t]*)?(?:use!?|exists|existsi|match|generalize)\s/u;
 function eraseUniverses(text) {
   return text.replace(/(?<=[\p{L}\p{N}_'!?»])\.\{[^{}]*\}/gu, "").replace(/\b(Type|Sort)(?:\s*\*|\s+_|\s+[\p{L}_][\p{L}\p{N}_']*(?:\s*\+\s*\d+)?|\s*\((?:max|imax|[\p{L}_][\p{L}\p{N}_']*\s*\+)[^()]*\))/gu, "$1 _");
 }
-function maskEmbeddedProofs(body) {
+function maskEmbeddedProofs(body, column = 0) {
   if (/^\s*by\b/.test(body)) return body;
   const tail2 = /\swhere\s+finally\b|\sdecreasing_by\b/.exec(body);
-  if (tail2) return `${maskEmbeddedProofs(body.slice(0, tail2.index))} ${tail2[0].trim().replace(/\s+/g, " ")} _`;
+  if (tail2) return `${maskEmbeddedProofs(body.slice(0, tail2.index), column)} ${tail2[0].trim().replace(/\s+/g, " ")} _`;
   let out = "";
   let i = 0;
-  const lineIndent = (at) => {
+  const columnOf = (at) => {
     const start = body.lastIndexOf("\n", at - 1) + 1;
-    return /^[ \t]*/.exec(body.slice(start))[0].length;
+    return at - start + (start === 0 ? column : 0);
   };
+  let outer = 0;
   while (i < body.length) {
     const isBy = body.startsWith("by", i) && !/[\p{L}\p{N}_'.]/u.test(body[i - 1] ?? " ") && /[\s]/.test(body[i + 2] ?? "");
     if (!isBy) {
-      out += body[i];
+      const char = body[i];
+      if ("([{\u27E8".includes(char)) outer += 1;
+      else if (")]}\u27E9".includes(char)) outer = Math.max(0, outer - 1);
+      out += char;
       i += 1;
       continue;
     }
-    const indent = lineIndent(i);
+    const space = /\s*/y;
+    space.lastIndex = i + 2;
+    space.exec(body);
+    const indent = (space.lastIndex < body.length ? columnOf(space.lastIndex) : columnOf(i) + 2) - 1;
     let depth = 0;
+    let binders = 0;
+    const listAhead = (at) => LIST_TACTIC.test(body.slice(at, at + 40));
+    let lineList = listAhead(i + 2);
     let j = i + 2;
     for (; j < body.length; j += 1) {
       const char = body[j];
@@ -9094,11 +9106,18 @@ function maskEmbeddedProofs(body) {
       else if (")]}\u27E9".includes(char)) {
         if (depth === 0) break;
         depth -= 1;
-      } else if (char === "," && depth === 0) break;
+      } else if (depth === 0 && BINDER.test(char) && !/[\p{L}\p{N}_'.]/u.test(body[j - 1] ?? " ")) binders += 1;
+      else if (char === "," && depth === 0) {
+        if (binders > 0) binders -= 1;
+        else if (outer > 0 && !lineList) break;
+      } else if (char === ";" && depth === 0) lineList = listAhead(j + 1);
       else if (char === "\n" && depth === 0) {
-        const next = /^[ \t]*/.exec(body.slice(j + 1))[0].length;
-        const rest = body.slice(j + 1 + next);
-        if (rest.length && !rest.startsWith("\n") && next <= indent) break;
+        lineList = listAhead(j + 1);
+        const blank = /[ \t]*/y;
+        blank.lastIndex = j + 1;
+        blank.exec(body);
+        const next = blank.lastIndex - j - 1;
+        if (blank.lastIndex < body.length && body[blank.lastIndex] !== "\n" && next <= indent) break;
       }
     }
     out += "by _";
