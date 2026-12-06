@@ -1,6 +1,6 @@
 {
   "name": "lemryn",
-  "version": "0.6.8",
+  "version": "0.6.9",
   "description": "Lean pull request review: which theorem statements changed, disproofs, new sorry or axioms, and blast radius.",
   "license": "MIT",
   "bin": {

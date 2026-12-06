@@ -7520,6 +7520,22 @@ function globMatches(pattern, file) {
   const source = pattern.split("**").map((part) => part.split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
   return new RegExp(`^${source.replace(/\.\*\//g, "(?:.*/)?")}$`).test(target);
 }
+function isProtected(declaration, rule) {
+  if (!rule) return false;
+  if ((rule.paths ?? []).some((pattern) => pattern && globMatches(pattern.trim(), declaration.file))) return true;
+  const name = declaration.fullName;
+  if ((rule.names ?? []).some((pattern) => {
+    const p = pattern.trim();
+    if (!p) return false;
+    if (p.endsWith(".*")) return name.startsWith(p.slice(0, -1));
+    return name === p || name.endsWith(`.${p}`);
+  })) {
+    return true;
+  }
+  const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
+  const attributes = (declaration.attributes ?? []).map(normalize);
+  return (rule.attributes ?? []).some((pattern) => pattern.trim() && attributes.some((text) => text.includes(normalize(pattern))));
+}
 function isExpectedPlaceholder(declaration, rule) {
   if (!rule || !declaration.containsSorry) return false;
   const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -7600,6 +7616,21 @@ function diffSnapshots(base, head2, options = {}) {
   ].sort();
   const origins = blastRadiusSeeds({ added, removed, changed });
   const radius = blastRadius(base, head2, origins);
+  let protectedChanges;
+  const rule = options.protect;
+  if (rule && (rule.paths?.length ?? 0) + (rule.names?.length ?? 0) + (rule.attributes?.length ?? 0) > 0) {
+    protectedChanges = [];
+    const at = (declaration, reason) => protectedChanges.push({ name: declaration.fullName, file: declaration.file, line: declaration.line, reason });
+    for (const change of changed) {
+      if (change.renameOnly || !(isProtected(change.before, rule) || isProtected(change.after, rule))) continue;
+      if (change.negated) at(change.after, "negated");
+      else if (change.statementChanged) at(change.after, DEFINITION_TYPES.has(change.after.type) ? "definition changed" : "statement changed");
+      else if (DEFINITION_TYPES.has(change.after.type) && change.proofChanged) at(change.after, "definition changed");
+      if (change.sorryAdded) at(change.after, "new sorry");
+      if (change.axiomsAdded.length) at(change.after, "new axiom");
+    }
+    for (const declaration of removed) if (isProtected(declaration, rule)) at(declaration, "removed");
+  }
   return {
     unchanged,
     added,
@@ -7611,7 +7642,8 @@ function diffSnapshots(base, head2, options = {}) {
       total: radius.highConfidence.length + radius.indirect.length,
       highConfidence: radius.highConfidence,
       indirect: radius.indirect
-    }
+    },
+    ...protectedChanges ? { protectedChanges } : {}
   };
 }
 
@@ -7679,6 +7711,9 @@ function aggregateChecks(checks) {
 // packages/core/src/recommend.ts
 function recommend(diff, providers) {
   const reasons = [];
+  const guarded = diff.protectedChanges ?? [];
+  if (guarded.length === 1) reasons.push(`protected declaration ${guarded[0].reason}: ${guarded[0].name}`);
+  else if (guarded.length > 1) reasons.push(`${guarded.length} changes to protected declarations`);
   const failed = providers.filter((provider) => provider.status === "FAIL");
   for (const provider of failed) reasons.push(`verification failed: ${provider.provider}`);
   if (diff.trust.newSorry.length > 0) reasons.push("new sorry usage");
@@ -8022,7 +8057,21 @@ function renderReport(input2) {
   const checks = input2.staticOnly ? "" : providers.length ? `checks: ${providers.map((provider) => `${provider.provider} ${STATUS_LABEL[provider.status]}`).join(", ")}` : "";
   const counts = [...bold.map((part) => `**${part}**`), ...plain, checks].filter(Boolean).join(" \xB7 ");
   const head2 = input2.headSha ? [`<!-- lemryn-head: ${input2.headSha} -->`] : [];
-  const lines = [REPORT_MARKER, ...head2, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
+  const guarded = diff.protectedChanges ?? [];
+  const lines = guarded.length ? [
+    REPORT_MARKER,
+    ...head2,
+    "## \u{1F6D1} Lemryn \xB7 PROTECTED STATEMENT CHANGED",
+    "",
+    `This pull request changes ${guarded.length === 1 ? "a declaration" : `${guarded.length} declarations`} the repository protects:`,
+    "",
+    ...guarded.map(
+      (change) => `- **${change.reason[0].toUpperCase()}${change.reason.slice(1)}** \xB7 \`${change.name}\`${location({ file: change.file, line: change.line }, input2.repository, input2.headSha)}`
+    ),
+    "",
+    counts,
+    ""
+  ] : [REPORT_MARKER, ...head2, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
   const flags = flagsFor(diff);
   if (flags.length === 0) {
     lines.push("No statement, definition, `sorry` or axiom changes. Nothing here needs a closer look.", "");
@@ -9191,7 +9240,7 @@ function snapshotFromFiles(files) {
 function analyzeRepository(baseFiles, headFiles, options = {}) {
   const base = snapshotFromFiles(baseFiles);
   const head2 = snapshotFromFiles(headFiles);
-  const diff = diffSnapshots(base, head2, { placeholders: options.placeholders });
+  const diff = diffSnapshots(base, head2, { placeholders: options.placeholders, protect: options.protect });
   const providers = aggregateChecks(options.checks ?? []);
   const recommendation = recommend(diff, providers);
   const baseRef = options.baseRef ?? "base";
@@ -9292,6 +9341,7 @@ function analyzePullRequest(repository, event, options = {}) {
     staticOnly: true,
     repository: options.slug,
     placeholders: options.placeholders,
+    protect: options.protect,
     feedbackUrl: options.slug && options.feedbackBase ? reportFeedbackUrl(options.feedbackBase, { repository: options.slug, pull: event.number, sha: head2 }) : void 0
   });
 }
@@ -9433,7 +9483,8 @@ async function scanOpenPullRequests(api, options) {
         slug: options.repository,
         feedbackBase: options.feedbackBase,
         token: options.token,
-        placeholders: options.placeholders
+        placeholders: options.placeholders,
+        protect: options.protect
       });
       if (!analysis) {
         results.push({ number: event.number, outcome: "no-lean" });
@@ -9450,6 +9501,107 @@ async function scanOpenPullRequests(api, options) {
     }
   }
   return results;
+}
+
+// packages/action/src/digest.ts
+var import_node_child_process3 = require("node:child_process");
+async function recentlyMergedPulls(api, repository, since, limit) {
+  const found = [];
+  for (let page = 1; page <= 20 && found.length < limit; page += 1) {
+    const batch = await api("GET", `/repos/${repository}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
+    for (const pull of batch) {
+      if (pull.updated_at && new Date(pull.updated_at) < since) return found;
+      if (!pull.merged_at || !pull.merge_commit_sha || new Date(pull.merged_at) < since) continue;
+      found.push({ number: pull.number, title: pull.title ?? "", mergedAt: pull.merged_at, mergeSha: pull.merge_commit_sha });
+      if (found.length >= limit) return found;
+    }
+    if (batch.length < 100) break;
+  }
+  return found;
+}
+function git2(repository, args) {
+  return (0, import_node_child_process3.execFileSync)("git", args, { cwd: repository, encoding: "utf8", maxBuffer: 1 << 28 }).trim();
+}
+function analyzeMerge(repository, pull, options) {
+  const auth = options.token ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${options.token}`).toString("base64")}`] : [];
+  try {
+    git2(repository, ["cat-file", "-e", `${pull.mergeSha}^1^{commit}`]);
+  } catch {
+    git2(repository, [...auth, "fetch", "--no-tags", "--quiet", "--depth=2", "origin", pull.mergeSha]);
+  }
+  const base = `${pull.mergeSha}^1`;
+  if (!git2(repository, ["diff", "--name-only", base, pull.mergeSha]).split("\n").some((path) => path.endsWith(".lean"))) return null;
+  const pair = readLeanRevisionPair(repository, base, pull.mergeSha);
+  return analyzeSources(pair.base, pair.head, {
+    coverage: pair.coverage,
+    headSha: pull.mergeSha,
+    staticOnly: true,
+    repository: options.slug,
+    placeholders: options.placeholders,
+    protect: options.protect
+  });
+}
+function plural(n, one, many = `${one}s`) {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+}
+function renderDigest(entries, options) {
+  const date = (options.date ?? /* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const link = (pull) => `[#${pull.number}](https://github.com/${options.repository}/pull/${pull.number})`;
+  const lean = entries.filter((entry) => entry.analysis);
+  const meaning = lean.filter((entry) => {
+    const diff = entry.analysis.diff;
+    const real = diff.changed.filter((change) => !change.renameOnly);
+    return real.some((change) => change.statementChanged || DEFINITION_TYPES.has(change.after.type) && change.proofChanged) || diff.removed.length > 0 || diff.trust.newSorry.length > 0 || diff.trust.newAxioms.length > 0;
+  });
+  const guarded = lean.flatMap((entry) => (entry.analysis.diff.protectedChanges ?? []).map((change) => ({ entry, change })));
+  const lines = [
+    `## Lemryn digest \xB7 ${options.repository} \xB7 ${date}`,
+    "",
+    `${plural(entries.length, "pull request")} merged in the last ${plural(options.hours, "hour")}; ${plural(lean.length, "touched", "touched")} Lean, and ${meaning.length === 0 ? "none" : plural(meaning.length, "changed", "changed")} what a statement or definition says.`,
+    ""
+  ];
+  if (guarded.length) {
+    lines.push("### \u{1F6D1} Protected declarations changed", "");
+    for (const { entry, change } of guarded) lines.push(`- ${link(entry.pull)} ${entry.pull.title}: ${change.reason} \`${change.name}\``);
+    lines.push("");
+  }
+  if (meaning.length) {
+    lines.push("### What changed meaning", "");
+    for (const entry of meaning) {
+      const diff = entry.analysis.diff;
+      const real = diff.changed.filter((change) => !change.renameOnly);
+      const statements = real.filter((change) => change.statementChanged && !DEFINITION_TYPES.has(change.after.type));
+      const definitions = real.filter((change) => DEFINITION_TYPES.has(change.after.type) && (change.statementChanged || change.proofChanged));
+      const parts = [
+        statements.length ? plural(statements.length, "statement") + " changed" : "",
+        definitions.length ? plural(definitions.length, "definition") + " changed" : "",
+        diff.removed.length ? plural(diff.removed.length, "declaration") + " removed" : "",
+        diff.trust.newSorry.length ? plural(diff.trust.newSorry.length, "new `sorry`", "new `sorry`") : "",
+        diff.trust.newAxioms.length ? plural(diff.trust.newAxioms.length, "new axiom") : "",
+        diff.blastRadius.total ? `${diff.blastRadius.total.toLocaleString("en-US")} depend on it` : ""
+      ].filter(Boolean);
+      const names2 = [...statements, ...definitions].slice(0, 3).map((change) => `\`${change.after.fullName}\``);
+      lines.push(`- ${link(entry.pull)} ${entry.pull.title}: ${parts.join(", ")}${names2.length ? ` (${names2.join(", ")}${statements.length + definitions.length > 3 ? ", \u2026" : ""})` : ""}`);
+    }
+    lines.push("");
+  }
+  const quiet = lean.length - meaning.length;
+  const proofs = lean.reduce((sum, entry) => sum + entry.analysis.diff.changed.filter(isProofOnly).length, 0);
+  const added = lean.reduce((sum, entry) => sum + entry.analysis.diff.added.length, 0);
+  lines.push(`Everything else: ${plural(quiet, "pull request")} with no change in meaning (${plural(proofs, "proof")} rewritten, ${plural(added, "declaration")} added).`);
+  const failed = entries.filter((entry) => entry.error);
+  if (failed.length) lines.push("", `Could not analyze: ${failed.map((entry) => link(entry.pull)).join(", ")}.`);
+  return `${lines.join("\n")}
+`;
+}
+async function postWebhook(url, text) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: text.slice(0, 39e3) }),
+    signal: AbortSignal.timeout(1e4)
+  });
+  if (!response.ok) throw new Error(`webhook answered ${response.status}`);
 }
 
 // packages/action/src/main.ts
@@ -9477,11 +9629,41 @@ async function main() {
   const feedbackBase = feedback === "false" ? void 0 : feedback;
   const author = input("comment-author", "github-actions[bot]");
   const list = (name) => input(name).split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
+  const protect = {
+    paths: list("protect-paths"),
+    names: list("protect-names"),
+    attributes: list("protect-attributes")
+  };
   const placeholders = {
     attributes: list("placeholder-attributes"),
     nameSuffixes: list("placeholder-names"),
     paths: list("placeholder-paths")
   };
+  if (input("mode", "pull-request") === "merged-digest") {
+    const hours = Number(input("digest-hours", "24"));
+    const window = Number.isFinite(hours) && hours > 0 ? hours : 24;
+    const limit = Number(input("max-pull-requests", "500"));
+    const pulls = await recentlyMergedPulls(api, repository, new Date(Date.now() - window * 36e5), Number.isFinite(limit) ? limit : 500);
+    const workspace2 = process.env.GITHUB_WORKSPACE ?? process.cwd();
+    const entries = [];
+    for (const pull of pulls) {
+      try {
+        entries.push({ pull, analysis: analyzeMerge(workspace2, pull, { slug: repository, token, placeholders, protect }) });
+      } catch (error) {
+        entries.push({ pull, analysis: null, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    const markdown = renderDigest(entries, { repository, hours: window });
+    summary(markdown);
+    console.log(markdown);
+    const guarded2 = entries.reduce((sum, entry) => sum + (entry.analysis?.diff.protectedChanges?.length ?? 0), 0);
+    output("protected-changed", guarded2 > 0 ? "true" : "false");
+    const webhook = input("digest-webhook");
+    if (webhook) await postWebhook(webhook, markdown);
+    const issue = Number(input("digest-issue"));
+    if (Number.isInteger(issue) && issue > 0) await api("POST", `/repos/${repository}/issues/${issue}/comments`, { body: markdown });
+    return;
+  }
   if (input("mode", "pull-request") === "open-pull-requests") {
     const minutes = Number(input("lookback-minutes", "60"));
     const limit = Number(input("max-pull-requests", "25"));
@@ -9493,15 +9675,16 @@ async function main() {
       limit: Number.isFinite(limit) ? limit : 25,
       feedbackBase,
       token,
-      placeholders
+      placeholders,
+      protect
     });
     const rows = results.map(
-      (result2) => `| #${result2.number} | ${result2.outcome}${result2.status ? ` (${result2.status.replaceAll("_", " ")})` : ""}${result2.error ? `: ${result2.error.slice(0, 120)}` : ""} |`
+      (result) => `| #${result.number} | ${result.outcome}${result.status ? ` (${result.status.replaceAll("_", " ")})` : ""}${result.error ? `: ${result.error.slice(0, 120)}` : ""} |`
     );
     summary(["### Lemryn", "", results.length ? "| Pull request | Result |\n|---|---|" : "No open pull requests updated in the window.", ...rows].join("\n"));
-    for (const result2 of results) console.log(`Lemryn: #${result2.number} ${result2.outcome}${result2.status ? ` ${result2.status}` : ""}${result2.error ? ` (${result2.error})` : ""}`);
-    const failed = results.filter((result2) => result2.outcome === "failed");
-    for (const result2 of failed) console.log(`::warning::Lemryn could not report on #${result2.number}: ${result2.error ?? "unknown error"}`);
+    for (const result of results) console.log(`Lemryn: #${result.number} ${result.outcome}${result.status ? ` ${result.status}` : ""}${result.error ? ` (${result.error})` : ""}`);
+    const failed = results.filter((result) => result.outcome === "failed");
+    for (const result of failed) console.log(`::warning::Lemryn could not report on #${result.number}: ${result.error ?? "unknown error"}`);
     if (failed.length > 0 && failed.length === results.length) process.exitCode = 1;
     return;
   }
@@ -9523,7 +9706,7 @@ async function main() {
   const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
   let analysis;
   try {
-    analysis = analyzePullRequest(workspace, event, { slug: repository, feedbackBase, token, placeholders });
+    analysis = analyzePullRequest(workspace, event, { slug: repository, feedbackBase, token, placeholders, protect });
   } catch (error) {
     if (!(error instanceof StaleHeadError)) throw error;
     console.log(`Lemryn: ${error.message}`);
@@ -9546,12 +9729,23 @@ async function main() {
       console.log(`Lemryn: ${notes.length - MAX_ANNOTATIONS} more flagged declarations are listed in the job summary.`);
     }
   }
+  const guarded = analysis.diff.protectedChanges ?? [];
+  output("protected-changed", guarded.length > 0 ? "true" : "false");
+  for (const change of guarded) {
+    console.log(`::error file=${change.file},line=${change.line}::Lemryn: protected declaration ${change.reason}: ${change.name}`);
+  }
+  const gateFails = guarded.length > 0 && input("gate", "true") !== "false";
   const comment = input("comment", "auto");
   const shouldComment = comment === "true" || comment === "auto" && eventName !== "pull_request";
-  if (!shouldComment) return;
-  if (!repository || !token) throw new Error("GITHUB_REPOSITORY and the token input are required to comment");
-  const result = await upsertComment(api, repository, event.number, analysis.markdown, author);
-  console.log(`Lemryn: comment ${result} on #${event.number}`);
+  if (shouldComment) {
+    if (!repository || !token) throw new Error("GITHUB_REPOSITORY and the token input are required to comment");
+    const result = await upsertComment(api, repository, event.number, analysis.markdown, author);
+    console.log(`Lemryn: comment ${result} on #${event.number}`);
+  }
+  if (gateFails) {
+    console.log(`Lemryn: ${guarded.length} protected declaration change(s); failing the check.`);
+    process.exitCode = 1;
+  }
 }
 main().catch((error) => {
   console.error(`::error::Lemryn: ${error instanceof Error ? error.message : String(error)}`);

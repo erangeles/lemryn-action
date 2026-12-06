@@ -138,6 +138,48 @@ expected `sorry`" instead. `sorry` added to an existing declaration is always re
           # placeholder-paths: Suggested.lean
 ```
 
+## Protected statements (the gate)
+
+For repositories where a few declarations must never change by accident (targets, challenge files, specification theorems), list them and Lemryn fails the check when a pull request changes what one says, removes or negates it, or adds `sorry` or an axiom to it:
+
+```yaml
+      - uses: erangeles/lemryn-action@v0
+        with:
+          protect-paths: "Challenge.lean, src/Statements.lean"
+          # protect-names: "MyProject.Targets.*"
+          # protect-attributes: "main_theorem"
+```
+
+Make the check required in your branch rules and a protected change cannot merge unnoticed. `gate: false` reports without failing. Everything else is reported as before.
+
+## Daily digest
+
+For repositories that merge more pull requests than anyone reads, one summary a day of what changed meaning across everything merged, protected changes first:
+
+```yaml
+on:
+  schedule:
+    - cron: "0 6 * * *"
+permissions:
+  contents: read
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: erangeles/lemryn-action@v0
+        with:
+          mode: merged-digest
+          digest-hours: "24"
+          protect-paths: "Challenge.lean"
+          # digest-webhook: ${{ secrets.LEMRYN_DIGEST_WEBHOOK }}   # Slack, Zulip or Discord (/slack)
+```
+
+The digest always goes to the job summary; with `digest-webhook` it is also posted to chat, and with `digest-issue: <number>` to an issue (needs `issues: write`).
+
 ## Which revision
 
 Each report is for exactly the commit named by the event (`pull_request.head.sha`, or the head

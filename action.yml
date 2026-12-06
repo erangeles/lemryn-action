@@ -6,7 +6,7 @@ branding:
   color: green
 inputs:
   mode:
-    description: "\"pull-request\" (default) reports on the triggering pull request. \"open-pull-requests\" scans recently updated open pull requests, for a scheduled workflow."
+    description: "\"pull-request\" (default) reports on the triggering pull request. \"open-pull-requests\" scans recently updated open pull requests, for a scheduled workflow. \"merged-digest\" summarises everything merged in the last digest-hours, for a daily scheduled workflow."
     default: pull-request
   lookback-minutes:
     description: "open-pull-requests mode: how far back to look for updated pull requests."
@@ -23,6 +23,29 @@ inputs:
   placeholder-paths:
     description: "File globs whose new declarations may be sorry, e.g. \"Suggested.lean\" or \"**/Targets/*.lean\"."
     default: ""
+  protect-paths:
+    description: "The gate: file globs whose declarations are protected, e.g. \"Challenge.lean\" or \"**/Statements/*.lean\". A pull request that changes what a protected declaration says (or removes it, or adds sorry or an axiom to it) fails the check."
+    required: false
+  protect-names:
+    description: "The gate: protected declaration names (comma or newline separated). \"Foo.*\" protects everything under Foo; a bare name matches its last components."
+    required: false
+  protect-attributes:
+    description: "The gate: attribute text that marks protected declarations, e.g. \"main_theorem\"."
+    required: false
+  gate:
+    description: "\"true\" (default) fails the check when a protected declaration changes; \"false\" only reports it."
+    required: false
+    default: "true"
+  digest-hours:
+    description: "merged-digest mode: how many hours back to summarise."
+    required: false
+    default: "24"
+  digest-webhook:
+    description: "merged-digest mode: a Slack-compatible incoming webhook URL (Slack, Zulip's Slack integration, Discord's /slack endpoint) to post the digest to. Pass it from a secret."
+    required: false
+  digest-issue:
+    description: "merged-digest mode: an issue number to post the digest to as a comment."
+    required: false
   token:
     description: "Token used to post the comment. The default GITHUB_TOKEN works with `pull-requests: write`."
     default: ${{ github.token }}
@@ -39,6 +62,8 @@ inputs:
     description: Login that owns the report comment, so only that comment is ever edited.
     default: github-actions[bot]
 outputs:
+  protected-changed:
+    description: "\"true\" when a protected declaration changed."
   status:
     description: "VERIFIED, REVIEW_REQUIRED, FAILED, NO_CHECKS, or SKIPPED when no .lean file changed."
 runs:

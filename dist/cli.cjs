@@ -7519,6 +7519,22 @@ function globMatches(pattern, file) {
   const source = pattern.split("**").map((part) => part.split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
   return new RegExp(`^${source.replace(/\.\*\//g, "(?:.*/)?")}$`).test(target);
 }
+function isProtected(declaration, rule) {
+  if (!rule) return false;
+  if ((rule.paths ?? []).some((pattern) => pattern && globMatches(pattern.trim(), declaration.file))) return true;
+  const name = declaration.fullName;
+  if ((rule.names ?? []).some((pattern) => {
+    const p = pattern.trim();
+    if (!p) return false;
+    if (p.endsWith(".*")) return name.startsWith(p.slice(0, -1));
+    return name === p || name.endsWith(`.${p}`);
+  })) {
+    return true;
+  }
+  const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
+  const attributes = (declaration.attributes ?? []).map(normalize);
+  return (rule.attributes ?? []).some((pattern) => pattern.trim() && attributes.some((text) => text.includes(normalize(pattern))));
+}
 function isExpectedPlaceholder(declaration, rule) {
   if (!rule || !declaration.containsSorry) return false;
   const normalize = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -7599,6 +7615,21 @@ function diffSnapshots(base, head2, options = {}) {
   ].sort();
   const origins = blastRadiusSeeds({ added, removed, changed });
   const radius = blastRadius(base, head2, origins);
+  let protectedChanges;
+  const rule = options.protect;
+  if (rule && (rule.paths?.length ?? 0) + (rule.names?.length ?? 0) + (rule.attributes?.length ?? 0) > 0) {
+    protectedChanges = [];
+    const at = (declaration, reason) => protectedChanges.push({ name: declaration.fullName, file: declaration.file, line: declaration.line, reason });
+    for (const change of changed) {
+      if (change.renameOnly || !(isProtected(change.before, rule) || isProtected(change.after, rule))) continue;
+      if (change.negated) at(change.after, "negated");
+      else if (change.statementChanged) at(change.after, DEFINITION_TYPES.has(change.after.type) ? "definition changed" : "statement changed");
+      else if (DEFINITION_TYPES.has(change.after.type) && change.proofChanged) at(change.after, "definition changed");
+      if (change.sorryAdded) at(change.after, "new sorry");
+      if (change.axiomsAdded.length) at(change.after, "new axiom");
+    }
+    for (const declaration of removed) if (isProtected(declaration, rule)) at(declaration, "removed");
+  }
   return {
     unchanged,
     added,
@@ -7610,7 +7641,8 @@ function diffSnapshots(base, head2, options = {}) {
       total: radius.highConfidence.length + radius.indirect.length,
       highConfidence: radius.highConfidence,
       indirect: radius.indirect
-    }
+    },
+    ...protectedChanges ? { protectedChanges } : {}
   };
 }
 
@@ -7678,6 +7710,9 @@ function aggregateChecks(checks) {
 // packages/core/src/recommend.ts
 function recommend(diff, providers) {
   const reasons = [];
+  const guarded = diff.protectedChanges ?? [];
+  if (guarded.length === 1) reasons.push(`protected declaration ${guarded[0].reason}: ${guarded[0].name}`);
+  else if (guarded.length > 1) reasons.push(`${guarded.length} changes to protected declarations`);
   const failed = providers.filter((provider) => provider.status === "FAIL");
   for (const provider of failed) reasons.push(`verification failed: ${provider.provider}`);
   if (diff.trust.newSorry.length > 0) reasons.push("new sorry usage");
@@ -8018,7 +8053,21 @@ function renderReport(input) {
   const checks = input.staticOnly ? "" : providers.length ? `checks: ${providers.map((provider) => `${provider.provider} ${STATUS_LABEL[provider.status]}`).join(", ")}` : "";
   const counts = [...bold.map((part) => `**${part}**`), ...plain, checks].filter(Boolean).join(" \xB7 ");
   const head2 = input.headSha ? [`<!-- lemryn-head: ${input.headSha} -->`] : [];
-  const lines = [REPORT_MARKER, ...head2, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
+  const guarded = diff.protectedChanges ?? [];
+  const lines = guarded.length ? [
+    REPORT_MARKER,
+    ...head2,
+    "## \u{1F6D1} Lemryn \xB7 PROTECTED STATEMENT CHANGED",
+    "",
+    `This pull request changes ${guarded.length === 1 ? "a declaration" : `${guarded.length} declarations`} the repository protects:`,
+    "",
+    ...guarded.map(
+      (change) => `- **${change.reason[0].toUpperCase()}${change.reason.slice(1)}** \xB7 \`${change.name}\`${location({ file: change.file, line: change.line }, input.repository, input.headSha)}`
+    ),
+    "",
+    counts,
+    ""
+  ] : [REPORT_MARKER, ...head2, `## ${icon} Lemryn \xB7 ${statusText}`, "", counts, ""];
   const flags = flagsFor(diff);
   if (flags.length === 0) {
     lines.push("No statement, definition, `sorry` or axiom changes. Nothing here needs a closer look.", "");
@@ -9208,7 +9257,7 @@ function snapshotFromFiles(files) {
 function analyzeRepository(baseFiles, headFiles, options = {}) {
   const base = snapshotFromFiles(baseFiles);
   const head2 = snapshotFromFiles(headFiles);
-  const diff = diffSnapshots(base, head2, { placeholders: options.placeholders });
+  const diff = diffSnapshots(base, head2, { placeholders: options.placeholders, protect: options.protect });
   const providers = aggregateChecks(options.checks ?? []);
   const recommendation = recommend(diff, providers);
   const baseRef = options.baseRef ?? "base";
@@ -9262,6 +9311,12 @@ Exit status:
   1  FAILED
   2  REVIEW REQUIRED
   3  NO CHECKS (CLI does not ingest CI checkers)
+  4  PROTECTED: a declaration matched by --protect-* changed
+
+Gate options (repeatable; comma-separated also works):
+  --protect-path <glob>       e.g. "Challenge.lean" or "**/Targets/*.lean"
+  --protect-name <name>       e.g. "RiemannHypothesis" or "Challenge.*"
+  --protect-attribute <text>  e.g. "main_theorem"
 `;
 }
 function parseArgs(argv) {
@@ -9269,11 +9324,22 @@ function parseArgs(argv) {
   let json = false;
   let markdown = false;
   let repo = process.cwd();
+  const protect = { paths: [], names: [], attributes: [] };
+  const protectFlags = {
+    "--protect-path": protect.paths,
+    "--protect-name": protect.names,
+    "--protect-attribute": protect.attributes
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--json") json = true;
     else if (arg === "--markdown") markdown = true;
-    else if (arg === "--repo") {
+    else if (arg && arg in protectFlags) {
+      const value = argv[index + 1];
+      if (!value) throw new Error(`${arg} requires a value`);
+      protectFlags[arg].push(...value.split(",").map((part) => part.trim()).filter(Boolean));
+      index += 1;
+    } else if (arg === "--repo") {
       const value = argv[index + 1];
       if (!value) throw new Error("--repo requires a directory");
       repo = (0, import_node_path2.resolve)(value);
@@ -9287,7 +9353,7 @@ function parseArgs(argv) {
   }
   const [base, head2] = positional;
   if (!base || !head2) throw new Error(usage());
-  return { json, markdown, repo, base, head: head2 };
+  return { json, markdown, repo, base, head: head2, protect };
 }
 function isDirectory(path) {
   return (0, import_node_fs2.existsSync)(path) && (0, import_node_fs2.statSync)(path).isDirectory();
@@ -9343,13 +9409,15 @@ function main() {
   const analysis = analyzeSources(pair?.base ?? load(flags.base, flags.repo), pair?.head ?? load(flags.head, flags.repo), {
     baseRef: flags.base,
     headRef: flags.head,
-    coverage: pair?.coverage
+    coverage: pair?.coverage,
+    protect: flags.protect
   });
   if (flags.json) process.stdout.write(`${JSON.stringify(analysis, null, 2)}
 `);
   else if (flags.markdown) process.stdout.write(analysis.markdown);
   else printHuman(analysis);
-  if (analysis.recommendation.status === "FAILED") process.exitCode = 1;
+  if ((analysis.diff.protectedChanges ?? []).length > 0) process.exitCode = 4;
+  else if (analysis.recommendation.status === "FAILED") process.exitCode = 1;
   else if (analysis.recommendation.status === "REVIEW_REQUIRED") process.exitCode = 2;
   else if (analysis.recommendation.status === "NO_CHECKS") process.exitCode = 3;
 }
