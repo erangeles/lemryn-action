@@ -8559,7 +8559,29 @@ var BOUNDARY_WORDS = /* @__PURE__ */ new Set([
   "include",
   "omit",
   "mutual",
-  "add_decl_doc"
+  "add_decl_doc",
+  // Commands that are not declarations but still end the one before them.
+  "attribute",
+  "deriving",
+  "alias",
+  "notation",
+  "infix",
+  "infixl",
+  "infixr",
+  "prefix",
+  "postfix",
+  "macro",
+  "macro_rules",
+  "syntax",
+  "elab",
+  "elab_rules",
+  "initialize",
+  "declare_syntax_cat",
+  "library_note",
+  "assert_not_exists",
+  "compile_inductive",
+  "suppress_compilation",
+  "run_cmd"
 ]);
 var IDENTIFIER2 = new RegExp("(?:_|\\p{L})(?:_|\\p{L}|\\p{N}|'|!|\\?)*(?:\\.(?:_|\\p{L})(?:_|\\p{L}|\\p{N}|'|!|\\?)*)*", "gu");
 function isIdentStart(char) {
@@ -8821,6 +8843,7 @@ function findAssign(masked, start, end) {
     if (char === "(" || char === "[" || char === "{" || char === "\u27E8") depth += 1;
     else if (char === ")" || char === "]" || char === "}" || char === "\u27E9") depth = Math.max(0, depth - 1);
     else if (depth === 0 && char === ":" && masked[i + 1] === "=") return i;
+    else if (depth === 0 && char === "w" && masked.startsWith("where", i) && /\s/.test(masked[i - 1] ?? " ") && /[\s]|$/.test(masked[i + 5] ?? " ")) return i;
   }
   return -1;
 }
@@ -8869,7 +8892,19 @@ function parseLeanSource(source, file) {
       continue;
     }
     if (header.kind === "end") {
-      if (command.indent === 0 && stack.length > 0) stack.pop();
+      if (command.indent === 0) {
+        let remaining = header.name ? header.name.split(".").length : 1;
+        while (remaining > 0 && stack.length > 0) {
+          const top = stack.at(-1);
+          const parts = top.kind === "namespace" && top.name ? top.name.split(".") : [top.name ?? ""];
+          if (parts.length > remaining) {
+            top.name = parts.slice(0, parts.length - remaining).join(".");
+            break;
+          }
+          stack.pop();
+          remaining -= parts.length;
+        }
+      }
       continue;
     }
     if (header.kind === "open") {
@@ -8918,7 +8953,7 @@ function parseLeanSource(source, file) {
     const bodyEnd = trimMaskedEnd(masked, header.nameEnd, rawEnd);
     const assign = findAssign(masked, header.nameEnd, bodyEnd);
     const statementEnd = assign === -1 ? bodyEnd : assign;
-    const proofStart = assign === -1 ? bodyEnd : assign + 2;
+    const proofStart = assign === -1 ? bodyEnd : assign + (masked.startsWith("where", assign) ? 5 : 2);
     const statementMasked = masked.slice(header.nameEnd, statementEnd);
     const proofMasked = masked.slice(proofStart, bodyEnd);
     const namespaceName = currentNamespace(stack);
