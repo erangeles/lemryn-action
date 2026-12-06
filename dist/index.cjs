@@ -8761,6 +8761,7 @@ function effectiveSignature(statement, variables, options = {}) {
   const ownNames = new Set(own.binders.flatMap((binder) => binder.names));
   const mentioned = identifiersOf([...own.binders.map((binder) => binder.text), rest].join(" "));
   for (const name of options.include ?? []) mentioned.add(name);
+  if (options.bodyMentions) for (const name of identifiersOf(options.bodyMentions)) mentioned.add(name);
   const omitted = new Set([...options.omit ?? []].map((entry) => entry.replace(/\s+/g, " ").trim()));
   const candidates = variables.filter(
     (binder) => (!binder.names.some((name) => ownNames.has(name)) || binder.instance) && !omitted.has(binder.text) && !binder.names.some((name) => omitted.has(name))
@@ -8964,7 +8965,17 @@ function parseLeanSource(source, file) {
     nextOnlyInclude = [];
     nextOnlyOmit = [];
     const statementHash = sha256(
-      canonicalStatement(normalizeWhitespace(effectiveSignature(statementMasked, inScope, { include, omit })))
+      canonicalStatement(
+        eraseUniverses(
+          normalizeWhitespace(
+            effectiveSignature(statementMasked, inScope, {
+              include,
+              omit,
+              bodyMentions: header.declType === "theorem" || header.declType === "lemma" || header.declType === "example" ? void 0 : proofMasked
+            })
+          )
+        )
+      )
     );
     let shortName = header.name;
     if (!shortName) {
@@ -8988,7 +8999,11 @@ function parseLeanSource(source, file) {
       statement: normalizeWhitespace(source.slice(header.nameEnd, statementEnd)).slice(0, 2e3),
       proof: normalizeWhitespace(source.slice(proofStart, bodyEnd)).slice(0, 2e3),
       statementHash,
-      proofHash: sha256(normalizeWhitespace(proofMasked)),
+      proofHash: sha256(
+        normalizeWhitespace(
+          eraseUniverses(header.declType in PROOF_KINDS ? proofMasked : maskEmbeddedProofs(proofMasked))
+        )
+      ),
       containsSorry: /\bsorry\b/.test(`${statementMasked}
 ${proofMasked}`),
       unsafe: header.modifiers.includes("unsafe"),
@@ -8999,6 +9014,48 @@ ${proofMasked}`),
     });
   }
   return declarations;
+}
+var PROOF_KINDS = { theorem: true, lemma: true, example: true };
+function eraseUniverses(text) {
+  return text.replace(/(?<=[\p{L}\p{N}_'!?»])\.\{[^{}]*\}/gu, "").replace(/\b(Type|Sort)(?:\s*\*|\s+_|\s+[\p{L}_][\p{L}\p{N}_']*(?:\s*\+\s*\d+)?|\s*\((?:max|imax|[\p{L}_][\p{L}\p{N}_']*\s*\+)[^()]*\))/gu, "$1 _");
+}
+function maskEmbeddedProofs(body) {
+  if (/^\s*by\b/.test(body)) return body;
+  const tail2 = /\swhere\s+finally\b|\sdecreasing_by\b/.exec(body);
+  if (tail2) return `${maskEmbeddedProofs(body.slice(0, tail2.index))} ${tail2[0].trim().replace(/\s+/g, " ")} _`;
+  let out = "";
+  let i = 0;
+  const lineIndent = (at) => {
+    const start = body.lastIndexOf("\n", at - 1) + 1;
+    return /^[ \t]*/.exec(body.slice(start))[0].length;
+  };
+  while (i < body.length) {
+    const isBy = body.startsWith("by", i) && !/[\p{L}\p{N}_'.]/u.test(body[i - 1] ?? " ") && /[\s]/.test(body[i + 2] ?? "");
+    if (!isBy) {
+      out += body[i];
+      i += 1;
+      continue;
+    }
+    const indent = lineIndent(i);
+    let depth = 0;
+    let j = i + 2;
+    for (; j < body.length; j += 1) {
+      const char = body[j];
+      if ("([{\u27E8".includes(char)) depth += 1;
+      else if (")]}\u27E9".includes(char)) {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (char === "," && depth === 0) break;
+      else if (char === "\n" && depth === 0) {
+        const next = /^[ \t]*/.exec(body.slice(j + 1))[0].length;
+        const rest = body.slice(j + 1 + next);
+        if (rest.length && !rest.startsWith("\n") && next <= indent) break;
+      }
+    }
+    out += "by _";
+    i = j;
+  }
+  return out;
 }
 
 // packages/core/src/snapshot.ts
