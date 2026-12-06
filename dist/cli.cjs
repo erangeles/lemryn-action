@@ -7408,19 +7408,25 @@ function difference(next, previous) {
   const prior = new Set(previous);
   return next.filter((item) => !prior.has(item));
 }
+function plainName(key) {
+  return key.replace(/@[^@]*\.lean$/, "");
+}
+function nodeKey(declaration) {
+  return declaration.key ?? declaration.fullName;
+}
 function reverseGraph(declarations) {
   const graph = /* @__PURE__ */ new Map();
   for (const declaration of declarations) {
     for (const target of declaration.dependencies) {
       const dependents = graph.get(target) ?? [];
-      dependents.push(declaration.fullName);
+      dependents.push(nodeKey(declaration));
       graph.set(target, dependents);
     }
   }
   return graph;
 }
 function radiusWalk(base, head2, origins) {
-  const headNames = new Set(head2.declarations.map((declaration) => declaration.fullName));
+  const headNames = new Set(head2.declarations.map(nodeKey));
   const headGraph = reverseGraph(head2.declarations);
   const baseGraph = reverseGraph(base.declarations);
   const dependents = (name) => (headNames.has(name) ? headGraph : baseGraph).get(name) ?? [];
@@ -7446,8 +7452,9 @@ function blastRadius(base, head2, origins) {
   const { distance, originSet } = radiusWalk(base, head2, origins);
   const highConfidence = [];
   const indirect = [];
-  for (const [name, hops] of distance) {
-    if (hops === 0 || originSet.has(name)) continue;
+  for (const [key, hops] of distance) {
+    if (hops === 0 || originSet.has(key)) continue;
+    const name = plainName(key);
     if (hops === 1) highConfidence.push(name);
     else indirect.push(name);
   }
@@ -7457,9 +7464,9 @@ function blastRadius(base, head2, origins) {
 }
 function blastRadiusSeeds(diff) {
   return [
-    ...diff.added.map((declaration) => declaration.fullName),
-    ...diff.removed.map((declaration) => declaration.fullName),
-    ...diff.changed.filter((change) => !isProofOnly(change) && !change.renameOnly).map((change) => change.after.fullName)
+    ...diff.added.map(nodeKey),
+    ...diff.removed.map(nodeKey),
+    ...diff.changed.filter((change) => !isProofOnly(change) && !change.renameOnly).map((change) => nodeKey(change.after))
   ];
 }
 var PROOF_IRRELEVANT = /* @__PURE__ */ new Set(["theorem", "lemma", "example"]);
@@ -7533,8 +7540,8 @@ function diffSnapshots(base, head2, options = {}) {
       added.push(declaration);
       continue;
     }
-    const dependenciesAdded = difference(declaration.dependencies, previous.dependencies);
-    const dependenciesRemoved = difference(previous.dependencies, declaration.dependencies);
+    const dependenciesAdded = difference(declaration.dependencies.map(plainName), previous.dependencies.map(plainName));
+    const dependenciesRemoved = difference(previous.dependencies.map(plainName), declaration.dependencies.map(plainName));
     const axiomsAdded = difference(declaration.axioms, previous.axioms);
     const axiomsRemoved = difference(previous.axioms, declaration.axioms);
     const statementChanged = previous.statementHash !== declaration.statementHash;
@@ -8159,7 +8166,7 @@ function coverageNote(coverage) {
   const total = coverage.filesTotal.toLocaleString("en-US");
   if (coverage.mode === "affected") {
     return [
-      `Read ${coverage.filesRead.toLocaleString("en-US")} of ${total} Lean files: the ${coverage.changedFiles.toLocaleString("en-US")} this pull request changed and every file that imports them. The others cannot use anything that changed.`,
+      `Read ${coverage.filesRead.toLocaleString("en-US")} of ${total} Lean files: ${coverage.changedFiles === 1 ? "the file this pull request changed and every file that imports it" : `the ${coverage.changedFiles.toLocaleString("en-US")} files this pull request changed and every file that imports them`}. The others cannot use anything that changed.`,
       ""
     ];
   }
@@ -8167,6 +8174,200 @@ function coverageNote(coverage) {
     `Read only the ${coverage.changedFiles === 1 ? "changed file" : `${coverage.changedFiles.toLocaleString("en-US")} changed files`} of ${total}: the files importing them were too large to read in one run, so what depends on the change is not counted.`,
     ""
   ];
+}
+
+// packages/core/src/files.ts
+var import_node_child_process = require("node:child_process");
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var SKIP_DIRECTORIES = /* @__PURE__ */ new Set([".git", ".lake", "lake-packages", "node_modules"]);
+function readLeanDirectory(directory) {
+  const files = [];
+  function walk(current) {
+    for (const entry of (0, import_node_fs.readdirSync)(current, { withFileTypes: true })) {
+      if (SKIP_DIRECTORIES.has(entry.name)) continue;
+      const fullPath = (0, import_node_path.join)(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+        continue;
+      }
+      if (entry.isFile() && entry.name.endsWith(".lean")) {
+        files.push({
+          path: (0, import_node_path.relative)(directory, fullPath).split("\\").join("/"),
+          source: (0, import_node_fs.readFileSync)(fullPath, "utf8")
+        });
+      }
+    }
+  }
+  walk(directory);
+  files.sort((left, right) => left.path.localeCompare(right.path));
+  return files;
+}
+function leanEntries(repository, revision) {
+  const listing = (0, import_node_child_process.execFileSync)("git", ["ls-tree", "-r", "-l", "-z", revision], {
+    cwd: repository,
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024 * 1024
+  });
+  const entries = [];
+  for (const line of listing.split("\0")) {
+    const tab = line.indexOf("	");
+    if (tab < 0) continue;
+    const [, type, sha, size] = line.slice(0, tab).split(/\s+/);
+    const path = line.slice(tab + 1);
+    if (type !== "blob" || !sha || !path.endsWith(".lean") || path.startsWith(".lake/") || path.startsWith("lake-packages/") || path.includes("/.lake/")) {
+      continue;
+    }
+    entries.push({ path, sha, size: Number(size) || 0 });
+  }
+  return entries.sort((left, right) => left.path.localeCompare(right.path));
+}
+function readBlobs(repository, entries) {
+  const files = [];
+  const CHUNK_BYTES = 256 * 1024 * 1024;
+  for (let start = 0; start < entries.length; ) {
+    let end = start;
+    let bytes = 0;
+    while (end < entries.length && (end === start || bytes + entries[end].size < CHUNK_BYTES)) {
+      bytes += entries[end].size + 64;
+      end += 1;
+    }
+    const chunk = entries.slice(start, end);
+    const output = (0, import_node_child_process.execFileSync)("git", ["cat-file", "--batch"], {
+      cwd: repository,
+      input: `${chunk.map((entry) => entry.sha).join("\n")}
+`,
+      maxBuffer: bytes + 16 * 1024 * 1024
+    });
+    let offset = 0;
+    for (const entry of chunk) {
+      const headerEnd = output.indexOf(10, offset);
+      const size = Number(output.subarray(offset, headerEnd).toString("utf8").split(" ")[2]);
+      const bodyStart = headerEnd + 1;
+      files.push({ path: entry.path, source: output.subarray(bodyStart, bodyStart + size).toString("utf8") });
+      offset = bodyStart + size + 1;
+    }
+    start = end;
+  }
+  return files;
+}
+function readLeanRevision(repository, revision) {
+  return readBlobs(repository, leanEntries(repository, revision));
+}
+function moduleIndex(paths) {
+  const index = /* @__PURE__ */ new Map();
+  for (const path of paths) {
+    const parts = leanModuleName(path).split(".");
+    index.set(parts.join("."), path);
+    for (let start = 1; start < parts.length && /^[a-z]/.test(parts[start - 1]); start += 1) {
+      const name = parts.slice(start).join(".");
+      if (!index.has(name)) index.set(name, path);
+    }
+  }
+  return index;
+}
+function leanModuleName(path) {
+  return path.replace(/\.lean$/, "").split("/").join(".");
+}
+var IMPORT_LINE = /^\s*(?:(?:public|private|meta)\s+)*import\s+(.*)$/;
+function importsOnLine(line) {
+  const match = IMPORT_LINE.exec(line);
+  if (!match) return [];
+  return match[1].replace(/--.*$/, "").split(/\s+/).filter((name) => name && name !== "all" && /^[\p{L}_«][\p{L}\p{N}_'.«»!?]*$/u.test(name));
+}
+function importGraph(repository, revision) {
+  const graph = /* @__PURE__ */ new Map();
+  let output = "";
+  try {
+    output = (0, import_node_child_process.execFileSync)(
+      "git",
+      ["grep", "-I", "--no-color", "-E", "-e", "^[[:space:]]*((public|private|meta)[[:space:]]+)*import[[:space:]]", revision, "--", "*.lean"],
+      { cwd: repository, encoding: "utf8", maxBuffer: 1024 * 1024 * 1024 }
+    );
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
+  const prefix = `${revision}:`;
+  for (const line of output.split("\n")) {
+    if (!line.startsWith(prefix)) continue;
+    const rest = line.slice(prefix.length);
+    const colon = rest.indexOf(":");
+    if (colon < 0) continue;
+    const path = rest.slice(0, colon);
+    const modules = importsOnLine(rest.slice(colon + 1));
+    if (modules.length) graph.set(path, [...graph.get(path) ?? [], ...modules]);
+  }
+  return graph;
+}
+function importsInSource(source) {
+  return source.split("\n").flatMap(importsOnLine);
+}
+function readLeanRevisionPair(repository, baseRevision, headRevision, options = {}) {
+  const resolve2 = (revision) => (0, import_node_child_process.execFileSync)("git", ["rev-parse", "--verify", `${revision}^{commit}`], { cwd: repository, encoding: "utf8" }).trim();
+  const base = resolve2(baseRevision);
+  const head2 = resolve2(headRevision);
+  const baseEntries = leanEntries(repository, base);
+  const headEntries = leanEntries(repository, head2);
+  const total = new Set([...baseEntries, ...headEntries].map((entry) => entry.path)).size;
+  const readAllBelow = options.readAllBelowFiles ?? 4e3;
+  if (Math.max(baseEntries.length, headEntries.length) < readAllBelow) {
+    return {
+      base: readBlobs(repository, baseEntries),
+      head: readBlobs(repository, headEntries),
+      coverage: { mode: "full", filesRead: total, filesTotal: total, changedFiles: changedPaths(baseEntries, headEntries).size }
+    };
+  }
+  const changed = changedPaths(baseEntries, headEntries);
+  const baseByPath = new Map(baseEntries.map((entry) => [entry.path, entry]));
+  const headByPath = new Map(headEntries.map((entry) => [entry.path, entry]));
+  const changedBase = readBlobs(repository, baseEntries.filter((entry) => changed.has(entry.path)));
+  const imports = importGraph(repository, head2);
+  for (const file of changedBase) {
+    imports.set(file.path, [...imports.get(file.path) ?? [], ...importsInSource(file.source)]);
+  }
+  const modulePath = moduleIndex(/* @__PURE__ */ new Set([...baseByPath.keys(), ...headByPath.keys()]));
+  const importers = /* @__PURE__ */ new Map();
+  for (const [path, modules] of imports) {
+    for (const module2 of modules) {
+      const target = modulePath.get(module2);
+      if (!target || target === path) continue;
+      importers.set(target, [...importers.get(target) ?? [], path]);
+    }
+  }
+  const affected = new Set(changed);
+  const queue = [...changed];
+  while (queue.length) {
+    for (const importer of importers.get(queue.pop()) ?? []) {
+      if (affected.has(importer)) continue;
+      affected.add(importer);
+      queue.push(importer);
+    }
+  }
+  const bytes = [...affected].reduce(
+    (sum, path) => sum + (baseByPath.get(path)?.size ?? 0) + (headByPath.get(path)?.size ?? 0),
+    0
+  );
+  const maxBytes = options.maxBytes ?? 300 * 1024 * 1024;
+  const keep = bytes <= maxBytes ? affected : changed;
+  const unreadBase = baseEntries.filter((entry) => keep.has(entry.path) && !changed.has(entry.path));
+  return {
+    base: [...changedBase, ...readBlobs(repository, unreadBase)].sort((left, right) => left.path.localeCompare(right.path)),
+    head: readBlobs(repository, headEntries.filter((entry) => keep.has(entry.path))),
+    coverage: {
+      mode: keep === affected ? "affected" : "changed",
+      filesRead: keep.size,
+      filesTotal: total,
+      changedFiles: changed.size
+    }
+  };
+}
+function changedPaths(baseEntries, headEntries) {
+  const baseSha = new Map(baseEntries.map((entry) => [entry.path, entry.sha]));
+  const changed = /* @__PURE__ */ new Set();
+  for (const entry of headEntries) if (baseSha.get(entry.path) !== entry.sha) changed.add(entry.path);
+  const headPaths = new Set(headEntries.map((entry) => entry.path));
+  for (const entry of baseEntries) if (!headPaths.has(entry.path)) changed.add(entry.path);
+  return changed;
 }
 
 // packages/core/src/mask.ts
@@ -8793,17 +8994,49 @@ var KNOWN_AXIOMS = /* @__PURE__ */ new Set([
 function indexNames(declarations) {
   const full = /* @__PURE__ */ new Map();
   const suffix = /* @__PURE__ */ new Map();
+  const add = (map, key, position) => {
+    const list = map.get(key);
+    if (!list) map.set(key, [position]);
+    else if (list[list.length - 1] !== position) list.push(position);
+  };
   declarations.forEach((declaration, position) => {
-    if (!full.has(declaration.fullName)) full.set(declaration.fullName, position);
+    add(full, declaration.fullName, position);
     const parts = declaration.fullName.split(".");
-    for (let start = 1; start < parts.length - 1; start += 1) {
-      const key = parts.slice(start).join(".");
-      const existing = suffix.get(key);
-      if (existing === void 0) suffix.set(key, position);
-      else if (existing !== position) suffix.set(key, null);
-    }
+    for (let start = 1; start < parts.length - 1; start += 1) add(suffix, parts.slice(start).join("."), position);
   });
   return { full, suffix };
+}
+function fileVisibility(files) {
+  const modulePath = moduleIndex(files.map((file) => file.path));
+  const imports = /* @__PURE__ */ new Map();
+  let edges = 0;
+  for (const { path, source } of files) {
+    const targets = [];
+    for (const line of source.match(/^[ \t]*(?:(?:public|private|meta)[ \t]+)*import[ \t].*$/gm) ?? []) {
+      for (const module2 of importsOnLine(line)) {
+        const target = modulePath.get(module2);
+        if (target && target !== path) targets.push(target);
+      }
+    }
+    edges += targets.length;
+    imports.set(path, targets);
+  }
+  if (edges === 0) return null;
+  const closure = /* @__PURE__ */ new Map();
+  const visit = (path, active) => {
+    const known = closure.get(path);
+    if (known) return known;
+    const seen = /* @__PURE__ */ new Set([path]);
+    active.add(path);
+    for (const target of imports.get(path) ?? []) {
+      if (active.has(target)) continue;
+      for (const visible of visit(target, active)) seen.add(visible);
+    }
+    active.delete(path);
+    closure.set(path, seen);
+    return seen;
+  };
+  return (from, to) => from === to || visit(from, /* @__PURE__ */ new Set()).has(to);
 }
 function enclosing(namespace) {
   const parts = namespace ? namespace.split(".") : [];
@@ -8811,36 +9044,47 @@ function enclosing(namespace) {
   for (let end = parts.length; end >= 0; end -= 1) scopes.push(parts.slice(0, end).join("."));
   return scopes;
 }
-function resolveReference(reference, declaration, index) {
+function resolveReference(reference, declaration, index, visible) {
+  const first = (positions) => positions?.find(visible);
   const scopes = enclosing(declaration.namespace);
   for (const scope of scopes) {
-    const hit = index.full.get(scope ? `${scope}.${reference}` : reference);
+    const hit = first(index.full.get(scope ? `${scope}.${reference}` : reference));
     if (hit !== void 0) return hit;
   }
   for (const opened of declaration.opens) {
     for (const scope of scopes) {
       const prefix = scope ? `${scope}.${opened}` : opened;
-      const hit = index.full.get(`${prefix}.${reference}`);
+      const hit = first(index.full.get(`${prefix}.${reference}`));
       if (hit !== void 0) return hit;
     }
   }
-  if (reference.includes(".")) return index.suffix.get(reference) ?? void 0;
-  return void 0;
+  if (!reference.includes(".")) return void 0;
+  const candidates = (index.suffix.get(reference) ?? []).filter(visible);
+  return candidates.length === 1 ? candidates[0] : void 0;
 }
 function snapshotFromFiles(files) {
   const parsed = files.flatMap((file) => parseLeanSource(file.source, file.path));
   const names2 = indexNames(parsed);
-  const declarations = parsed.map((declaration) => {
+  const sees = fileVisibility(files);
+  const namedIn = /* @__PURE__ */ new Map();
+  for (const declaration of parsed) namedIn.set(declaration.fullName, (namedIn.get(declaration.fullName) ?? /* @__PURE__ */ new Set()).add(declaration.file));
+  const keyOf = (declaration) => (namedIn.get(declaration.fullName)?.size ?? 0) > 1 ? `${declaration.fullName}@${declaration.file}` : declaration.fullName;
+  const declarations = parsed.map((declaration, self) => {
     const dependencies = /* @__PURE__ */ new Set();
     const axioms = /* @__PURE__ */ new Set();
     const unsafeDependencies = /* @__PURE__ */ new Set();
     for (const reference of declaration.references) {
       if (reference === declaration.name || reference === declaration.fullName) continue;
       if (KNOWN_AXIOMS.has(reference)) axioms.add(reference);
-      const position = resolveReference(reference, declaration, names2);
+      const position = resolveReference(
+        reference,
+        declaration,
+        names2,
+        (candidate) => sees ? sees(declaration.file, parsed[candidate].file) : true
+      );
       const resolved = position === void 0 ? void 0 : parsed[position];
-      if (!resolved || resolved.fullName === declaration.fullName) continue;
-      dependencies.add(resolved.fullName);
+      if (!resolved || position === self) continue;
+      dependencies.add(keyOf(resolved));
       if (resolved.type === "axiom") axioms.add(resolved.fullName);
       if (resolved.unsafe) unsafeDependencies.add(resolved.fullName);
     }
@@ -8848,6 +9092,7 @@ function snapshotFromFiles(files) {
       name: declaration.name,
       namespace: declaration.namespace,
       fullName: declaration.fullName,
+      ...keyOf(declaration) !== declaration.fullName ? { key: keyOf(declaration) } : {},
       type: declaration.type,
       file: declaration.file,
       line: declaration.line,
@@ -8900,195 +9145,6 @@ function analyzeRepository(baseFiles, headFiles, options = {}) {
 }
 function analyzeSources(baseFiles, headFiles, options = {}) {
   return analyzeRepository(baseFiles, headFiles, options).analysis;
-}
-
-// packages/core/src/files.ts
-var import_node_child_process = require("node:child_process");
-var import_node_fs = require("node:fs");
-var import_node_path = require("node:path");
-var SKIP_DIRECTORIES = /* @__PURE__ */ new Set([".git", ".lake", "lake-packages", "node_modules"]);
-function readLeanDirectory(directory) {
-  const files = [];
-  function walk(current) {
-    for (const entry of (0, import_node_fs.readdirSync)(current, { withFileTypes: true })) {
-      if (SKIP_DIRECTORIES.has(entry.name)) continue;
-      const fullPath = (0, import_node_path.join)(current, entry.name);
-      if (entry.isDirectory()) {
-        walk(fullPath);
-        continue;
-      }
-      if (entry.isFile() && entry.name.endsWith(".lean")) {
-        files.push({
-          path: (0, import_node_path.relative)(directory, fullPath).split("\\").join("/"),
-          source: (0, import_node_fs.readFileSync)(fullPath, "utf8")
-        });
-      }
-    }
-  }
-  walk(directory);
-  files.sort((left, right) => left.path.localeCompare(right.path));
-  return files;
-}
-function leanEntries(repository, revision) {
-  const listing = (0, import_node_child_process.execFileSync)("git", ["ls-tree", "-r", "-l", "-z", revision], {
-    cwd: repository,
-    encoding: "utf8",
-    maxBuffer: 1024 * 1024 * 1024
-  });
-  const entries = [];
-  for (const line of listing.split("\0")) {
-    const tab = line.indexOf("	");
-    if (tab < 0) continue;
-    const [, type, sha, size] = line.slice(0, tab).split(/\s+/);
-    const path = line.slice(tab + 1);
-    if (type !== "blob" || !sha || !path.endsWith(".lean") || path.startsWith(".lake/") || path.startsWith("lake-packages/") || path.includes("/.lake/")) {
-      continue;
-    }
-    entries.push({ path, sha, size: Number(size) || 0 });
-  }
-  return entries.sort((left, right) => left.path.localeCompare(right.path));
-}
-function readBlobs(repository, entries) {
-  const files = [];
-  const CHUNK_BYTES = 256 * 1024 * 1024;
-  for (let start = 0; start < entries.length; ) {
-    let end = start;
-    let bytes = 0;
-    while (end < entries.length && (end === start || bytes + entries[end].size < CHUNK_BYTES)) {
-      bytes += entries[end].size + 64;
-      end += 1;
-    }
-    const chunk = entries.slice(start, end);
-    const output = (0, import_node_child_process.execFileSync)("git", ["cat-file", "--batch"], {
-      cwd: repository,
-      input: `${chunk.map((entry) => entry.sha).join("\n")}
-`,
-      maxBuffer: bytes + 16 * 1024 * 1024
-    });
-    let offset = 0;
-    for (const entry of chunk) {
-      const headerEnd = output.indexOf(10, offset);
-      const size = Number(output.subarray(offset, headerEnd).toString("utf8").split(" ")[2]);
-      const bodyStart = headerEnd + 1;
-      files.push({ path: entry.path, source: output.subarray(bodyStart, bodyStart + size).toString("utf8") });
-      offset = bodyStart + size + 1;
-    }
-    start = end;
-  }
-  return files;
-}
-function readLeanRevision(repository, revision) {
-  return readBlobs(repository, leanEntries(repository, revision));
-}
-function leanModuleName(path) {
-  return path.replace(/\.lean$/, "").split("/").join(".");
-}
-var IMPORT_LINE = /^\s*(?:(?:public|private|meta)\s+)*import\s+(.*)$/;
-function importsOnLine(line) {
-  const match = IMPORT_LINE.exec(line);
-  if (!match) return [];
-  return match[1].replace(/--.*$/, "").split(/\s+/).filter((name) => name && name !== "all" && /^[\p{L}_«][\p{L}\p{N}_'.«»!?]*$/u.test(name));
-}
-function importGraph(repository, revision) {
-  const graph = /* @__PURE__ */ new Map();
-  let output = "";
-  try {
-    output = (0, import_node_child_process.execFileSync)(
-      "git",
-      ["grep", "-I", "--no-color", "-E", "-e", "^[[:space:]]*((public|private|meta)[[:space:]]+)*import[[:space:]]", revision, "--", "*.lean"],
-      { cwd: repository, encoding: "utf8", maxBuffer: 1024 * 1024 * 1024 }
-    );
-  } catch (error) {
-    if (error.status !== 1) throw error;
-  }
-  const prefix = `${revision}:`;
-  for (const line of output.split("\n")) {
-    if (!line.startsWith(prefix)) continue;
-    const rest = line.slice(prefix.length);
-    const colon = rest.indexOf(":");
-    if (colon < 0) continue;
-    const path = rest.slice(0, colon);
-    const modules = importsOnLine(rest.slice(colon + 1));
-    if (modules.length) graph.set(path, [...graph.get(path) ?? [], ...modules]);
-  }
-  return graph;
-}
-function importsInSource(source) {
-  return source.split("\n").flatMap(importsOnLine);
-}
-function readLeanRevisionPair(repository, baseRevision, headRevision, options = {}) {
-  const resolve2 = (revision) => (0, import_node_child_process.execFileSync)("git", ["rev-parse", "--verify", `${revision}^{commit}`], { cwd: repository, encoding: "utf8" }).trim();
-  const base = resolve2(baseRevision);
-  const head2 = resolve2(headRevision);
-  const baseEntries = leanEntries(repository, base);
-  const headEntries = leanEntries(repository, head2);
-  const total = new Set([...baseEntries, ...headEntries].map((entry) => entry.path)).size;
-  const readAllBelow = options.readAllBelowFiles ?? 4e3;
-  if (Math.max(baseEntries.length, headEntries.length) < readAllBelow) {
-    return {
-      base: readBlobs(repository, baseEntries),
-      head: readBlobs(repository, headEntries),
-      coverage: { mode: "full", filesRead: total, filesTotal: total, changedFiles: changedPaths(baseEntries, headEntries).size }
-    };
-  }
-  const changed = changedPaths(baseEntries, headEntries);
-  const baseByPath = new Map(baseEntries.map((entry) => [entry.path, entry]));
-  const headByPath = new Map(headEntries.map((entry) => [entry.path, entry]));
-  const changedBase = readBlobs(repository, baseEntries.filter((entry) => changed.has(entry.path)));
-  const imports = importGraph(repository, head2);
-  for (const file of changedBase) {
-    imports.set(file.path, [...imports.get(file.path) ?? [], ...importsInSource(file.source)]);
-  }
-  const modulePath = /* @__PURE__ */ new Map();
-  for (const path of /* @__PURE__ */ new Set([...baseByPath.keys(), ...headByPath.keys()])) {
-    const parts = leanModuleName(path).split(".");
-    for (let start = parts.length - 1; start >= 0; start -= 1) {
-      const name = parts.slice(start).join(".");
-      if (start === 0 || !modulePath.has(name)) modulePath.set(name, path);
-    }
-  }
-  const importers = /* @__PURE__ */ new Map();
-  for (const [path, modules] of imports) {
-    for (const module2 of modules) {
-      const target = modulePath.get(module2);
-      if (!target || target === path) continue;
-      importers.set(target, [...importers.get(target) ?? [], path]);
-    }
-  }
-  const affected = new Set(changed);
-  const queue = [...changed];
-  while (queue.length) {
-    for (const importer of importers.get(queue.pop()) ?? []) {
-      if (affected.has(importer)) continue;
-      affected.add(importer);
-      queue.push(importer);
-    }
-  }
-  const bytes = [...affected].reduce(
-    (sum, path) => sum + (baseByPath.get(path)?.size ?? 0) + (headByPath.get(path)?.size ?? 0),
-    0
-  );
-  const maxBytes = options.maxBytes ?? 300 * 1024 * 1024;
-  const keep = bytes <= maxBytes ? affected : changed;
-  const unreadBase = baseEntries.filter((entry) => keep.has(entry.path) && !changed.has(entry.path));
-  return {
-    base: [...changedBase, ...readBlobs(repository, unreadBase)].sort((left, right) => left.path.localeCompare(right.path)),
-    head: readBlobs(repository, headEntries.filter((entry) => keep.has(entry.path))),
-    coverage: {
-      mode: keep === affected ? "affected" : "changed",
-      filesRead: keep.size,
-      filesTotal: total,
-      changedFiles: changed.size
-    }
-  };
-}
-function changedPaths(baseEntries, headEntries) {
-  const baseSha = new Map(baseEntries.map((entry) => [entry.path, entry.sha]));
-  const changed = /* @__PURE__ */ new Set();
-  for (const entry of headEntries) if (baseSha.get(entry.path) !== entry.sha) changed.add(entry.path);
-  const headPaths = new Set(headEntries.map((entry) => entry.path));
-  for (const entry of baseEntries) if (!headPaths.has(entry.path)) changed.add(entry.path);
-  return changed;
 }
 
 // packages/core/src/workflows.ts
