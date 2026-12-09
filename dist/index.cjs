@@ -7792,6 +7792,13 @@ function overflow(items) {
 function countDeclarations(count2) {
   return `${count2} ${count2 === 1 ? "declaration" : "declarations"}`;
 }
+function variablesShown(change) {
+  const before = change.before.variables ?? [];
+  const after = change.after.variables ?? [];
+  if (before.length === after.length && before.every((binder, index) => binder === after[index])) return { before: "", after: "" };
+  const prefix = (variables) => variables.length > 0 ? `variable ${variables.join(" ")} in ` : "";
+  return { before: prefix(before), after: prefix(after) };
+}
 function declarationLines(change) {
   const lines = [`#### \`${change.after.fullName}\``, ""];
   if (change.renameOnly) {
@@ -7800,7 +7807,8 @@ function declarationLines(change) {
   const statement = !change.statementChanged ? "UNCHANGED" : change.negated ? "NEGATED (disproof)" : "CHANGED";
   lines.push(`Statement: ${statement}`);
   if (change.statementChanged) {
-    lines.push("", "```lean", `-- before`, change.before.statement, `-- after`, change.after.statement, "```", "");
+    const shown = variablesShown(change);
+    lines.push("", "```lean", `-- before`, shown.before + change.before.statement, `-- after`, shown.after + change.after.statement, "```", "");
   }
   const body = DEFINITION_TYPES.has(change.after.type) ? "Definition body" : "Proof";
   lines.push(`${body}: ${change.proofChanged ? "CHANGED" : "UNCHANGED"}`);
@@ -7993,6 +8001,13 @@ function trim(parts) {
   }
   return capped2.filter((part) => part.text.length > 0);
 }
+function focusStatement(change) {
+  const shown = variablesShown(change);
+  return focusChange(
+    `${shown.before}${change.before.name} ${change.before.statement}`,
+    `${shown.after}${change.after.name} ${change.after.statement}`
+  );
+}
 function focusChange(before, after) {
   const ops = editScript(words(flatten(before)), words(flatten(after)));
   const beforeParts = trim(sideSegments(ops, "a"));
@@ -8083,7 +8098,7 @@ function renderReport(input2) {
       const bodyOnly = change && !change.statementChanged && change.proofChanged && DEFINITION_TYPES.has(change.after.type);
       if (change && (change.statementChanged || bodyOnly) && diffs < MAX_STATEMENT_DIFFS) {
         diffs += 1;
-        const focus = bodyOnly ? focusChange(`${change.before.name} := ${change.before.proof}`, `${change.after.name} := ${change.after.proof}`) : focusChange(`${change.before.name} ${change.before.statement}`, `${change.after.name} ${change.after.statement}`);
+        const focus = bodyOnly ? focusChange(`${change.before.name} := ${change.before.proof}`, `${change.after.name} := ${change.after.proof}`) : focusStatement(change);
         lines.push(`  <pre>- ${excerptHtml(focus.beforeParts, true)}`, `  + ${excerptHtml(focus.afterParts, false)}</pre>`);
       }
     }
@@ -8843,7 +8858,12 @@ function identifiersOf(text) {
 function effectiveSignature(statement, variables, options = {}) {
   const own = leadingBinders(statement);
   const rest = statement.slice(own.end).trim();
-  if (variables.length === 0) return [...own.binders.map((binder) => binder.text), rest].join(" ").trim();
+  return [...sectionBinders(statement, variables, options), ...own.binders.map((binder) => binder.text), rest].join(" ").trim();
+}
+function sectionBinders(statement, variables, options = {}) {
+  if (variables.length === 0) return [];
+  const own = leadingBinders(statement);
+  const rest = statement.slice(own.end).trim();
   const ownNames = new Set(own.binders.flatMap((binder) => binder.names));
   const mentioned = identifiersOf([...own.binders.map((binder) => binder.text), rest].join(" "));
   for (const name of options.include ?? []) mentioned.add(name);
@@ -8869,9 +8889,9 @@ function effectiveSignature(statement, variables, options = {}) {
       }
     });
   }
+  const ownTexts = new Set(own.binders.map((binder) => binder.text));
   const seen = /* @__PURE__ */ new Set();
-  const binders = [...candidates.filter((_, index) => included.has(index)), ...own.binders].map((binder) => binder.text).filter((text) => seen.has(text) ? false : (seen.add(text), true));
-  return [...binders, rest].join(" ").trim();
+  return candidates.filter((_, index) => included.has(index)).map((binder) => binder.text).filter((text) => !ownTexts.has(text) && (seen.has(text) ? false : (seen.add(text), true)));
 }
 function attributesIn(text) {
   const found = [];
@@ -9061,13 +9081,13 @@ function parseLeanSource(source, file) {
     nextOnlyVariables = [];
     nextOnlyInclude = [];
     nextOnlyOmit = [];
-    const signature = normalizeWhitespace(
-      effectiveSignature(statementMasked, inScope, {
-        include,
-        omit,
-        bodyMentions: header.declType === "theorem" || header.declType === "lemma" || header.declType === "example" ? void 0 : proofMasked
-      })
-    );
+    const scope = {
+      include,
+      omit,
+      bodyMentions: header.declType === "theorem" || header.declType === "lemma" || header.declType === "example" ? void 0 : proofMasked
+    };
+    const signature = normalizeWhitespace(effectiveSignature(statementMasked, inScope, scope));
+    const variables = sectionBinders(statementMasked, inScope, scope).map(normalizeWhitespace);
     const opens = [.../* @__PURE__ */ new Set([...fileOpens, ...stack.flatMap((frame) => frame.opens)])];
     const prefixes = resolvablePrefixes(namespaceName, opens);
     const binderNames = leadingBinders(signature).binders.flatMap((binder) => binder.names);
@@ -9108,7 +9128,8 @@ ${proofMasked}`),
       references: referencesIn(`${statementMasked}
 ${proofMasked}`),
       attributes: [...attributesHere, ...attributesIn(masked.slice(command.index, header.nameEnd))],
-      opens
+      opens,
+      ...variables.length > 0 ? { variables } : {}
     });
   }
   return declarations;
@@ -9292,6 +9313,7 @@ function snapshotFromFiles(files) {
       file: declaration.file,
       line: declaration.line,
       statement: declaration.statement,
+      ...declaration.variables ? { variables: declaration.variables } : {},
       proof: declaration.proof,
       statementHash: declaration.statementHash,
       proofHash: declaration.proofHash,
