@@ -8589,6 +8589,43 @@ function canonicalStatement(statement) {
   const { parts } = parse(statement, 0, null);
   return canonicalLevel(parts).replace(/\s+/g, " ").replace(/([([{⟨⦃]) /g, "$1").replace(/ ([)\]}⟩⦄])/g, "$1").trim();
 }
+var IDENT_START = "\\p{L}_";
+var IDENT_REST = "\\p{L}\\p{N}_'!?\\u2080-\\u209C\\u1D62-\\u1D6A";
+var SEGMENT = `[${IDENT_START}][${IDENT_REST}]*`;
+var DOTTED = new RegExp(`(?<![${IDENT_REST}.])(${SEGMENT}(?:\\.${SEGMENT})+)`, "gu");
+var SINGLE = new RegExp(`(?<![${IDENT_REST}.])${SEGMENT}`, "gu");
+function stripOpenPrefixes(text, prefixes) {
+  const strip = [...new Set([...prefixes].filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!strip.length) return text;
+  return text.replace(DOTTED, (name) => {
+    const bare = name.startsWith("_root_.") ? name.slice("_root_.".length) : name;
+    for (const prefix of strip) {
+      if (bare.startsWith(`${prefix}.`) && bare.length > prefix.length + 1) return bare.slice(prefix.length + 1);
+    }
+    return bare;
+  });
+}
+function resolvablePrefixes(namespace, opens) {
+  const parts = namespace ? namespace.split(".") : [];
+  const enclosing2 = parts.map((_, index) => parts.slice(0, index + 1).join("."));
+  const out = new Set(enclosing2);
+  for (const open of opens) {
+    out.add(open);
+    for (const base of [...enclosing2, ...opens]) if (base !== open) out.add(`${base}.${open}`);
+  }
+  return [...out];
+}
+function alphaRenameBinders(text, names2) {
+  const index = /* @__PURE__ */ new Map();
+  for (const name of names2) if (name !== "_" && !index.has(name)) index.set(name, index.size);
+  if (!index.size) return text;
+  return text.replace(SINGLE, (name, offset) => {
+    const position = index.get(name);
+    if (position === void 0) return name;
+    if (/^\s*:=/.test(text.slice(offset + name.length, offset + name.length + 4)) && /\(\s*$/.test(text.slice(Math.max(0, offset - 3), offset))) return name;
+    return `\u25CA${position}\u25CA`;
+  });
+}
 
 // packages/core/src/parse.ts
 var DECL_KEYWORDS = Object.assign(/* @__PURE__ */ Object.create(null), {
@@ -8914,6 +8951,16 @@ function findAssign(masked, start, end) {
   }
   return -1;
 }
+function findAlternatives(masked, start, end) {
+  let depth = 0;
+  for (let i = start; i < end; i += 1) {
+    const char = masked[i];
+    if (char === "(" || char === "[" || char === "{" || char === "\u27E8") depth += 1;
+    else if (char === ")" || char === "]" || char === "}" || char === "\u27E9") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && char === "|" && /\n[ \t]*$/.test(masked.slice(Math.max(start, i - 200), i))) return i;
+  }
+  return -1;
+}
 function trimMaskedEnd(masked, start, end) {
   let cursor = end;
   while (cursor > start && /\s/.test(masked[cursor - 1] ?? "")) cursor -= 1;
@@ -9018,9 +9065,10 @@ function parseLeanSource(source, file) {
     const next = commands[index + 1];
     const rawEnd = next ? next.index : masked.length;
     const bodyEnd = trimMaskedEnd(masked, header.nameEnd, rawEnd);
-    const assign = findAssign(masked, header.nameEnd, bodyEnd);
+    const equals = findAssign(masked, header.nameEnd, bodyEnd);
+    const assign = equals === -1 ? findAlternatives(masked, header.nameEnd, bodyEnd) : equals;
     const statementEnd = assign === -1 ? bodyEnd : assign;
-    const proofStart = assign === -1 ? bodyEnd : assign + (masked.startsWith("where", assign) ? 5 : 2);
+    const proofStart = assign === -1 ? bodyEnd : equals === -1 ? assign : assign + (masked.startsWith("where", assign) ? 5 : 2);
     const statementMasked = masked.slice(header.nameEnd, statementEnd);
     const proofMasked = masked.slice(proofStart, bodyEnd);
     const namespaceName = currentNamespace(stack);
@@ -9030,19 +9078,18 @@ function parseLeanSource(source, file) {
     nextOnlyVariables = [];
     nextOnlyInclude = [];
     nextOnlyOmit = [];
-    const statementHash = sha256(
-      canonicalStatement(
-        eraseUniverses(
-          normalizeWhitespace(
-            effectiveSignature(statementMasked, inScope, {
-              include,
-              omit,
-              bodyMentions: header.declType === "theorem" || header.declType === "lemma" || header.declType === "example" ? void 0 : proofMasked
-            })
-          )
-        )
-      )
+    const signature = normalizeWhitespace(
+      effectiveSignature(statementMasked, inScope, {
+        include,
+        omit,
+        bodyMentions: header.declType === "theorem" || header.declType === "lemma" || header.declType === "example" ? void 0 : proofMasked
+      })
     );
+    const opens = [.../* @__PURE__ */ new Set([...fileOpens, ...stack.flatMap((frame) => frame.opens)])];
+    const prefixes = resolvablePrefixes(namespaceName, opens);
+    const binderNames = leadingBinders(signature).binders.flatMap((binder) => binder.names);
+    const equivalent = (text) => alphaRenameBinders(stripOpenPrefixes(text, prefixes), binderNames);
+    const statementHash = sha256(canonicalStatement(eraseUniverses(equivalent(signature))));
     let shortName = header.name;
     if (!shortName) {
       const base = `${header.declType}@${file}:${statementHash.slice(0, 8)}`;
@@ -9066,8 +9113,10 @@ function parseLeanSource(source, file) {
       proof: normalizeWhitespace(source.slice(proofStart, bodyEnd)).slice(0, 2e3),
       statementHash,
       proofHash: sha256(
-        normalizeWhitespace(
-          eraseUniverses(header.declType in PROOF_KINDS ? proofMasked : maskEmbeddedProofs(proofMasked, proofStart - masked.lastIndexOf("\n", proofStart - 1) - 1))
+        equivalent(
+          normalizeWhitespace(
+            eraseUniverses(header.declType in PROOF_KINDS ? proofMasked : maskEmbeddedProofs(proofMasked, proofStart - masked.lastIndexOf("\n", proofStart - 1) - 1))
+          )
         )
       ),
       containsSorry: /\bsorry\b/.test(`${statementMasked}
@@ -9076,7 +9125,7 @@ ${proofMasked}`),
       references: referencesIn(`${statementMasked}
 ${proofMasked}`),
       attributes: [...attributesHere, ...attributesIn(masked.slice(command.index, header.nameEnd))],
-      opens: [.../* @__PURE__ */ new Set([...fileOpens, ...stack.flatMap((frame) => frame.opens)])]
+      opens
     });
   }
   return declarations;
@@ -9090,7 +9139,10 @@ function eraseUniverses(text) {
 function maskEmbeddedProofs(body, column = 0) {
   if (/^\s*by\b/.test(body)) return body;
   const tail2 = /\swhere\s+finally\b|\sdecreasing_by\b/.exec(body);
-  if (tail2) return `${maskEmbeddedProofs(body.slice(0, tail2.index), column)} ${tail2[0].trim().replace(/\s+/g, " ")} _`;
+  if (tail2) {
+    const head2 = maskEmbeddedProofs(body.slice(0, tail2.index), column);
+    return /decreasing_by/.test(tail2[0]) ? head2 : `${head2} ${tail2[0].trim().replace(/\s+/g, " ")} _`;
+  }
   let out = "";
   let i = 0;
   const columnOf = (at) => {
