@@ -1,0 +1,36 @@
+name: GitHub release
+
+# Every version tag (pushed by erangeles/Lemryn's release workflow) becomes a GitHub release, so the
+# Releases page and the Marketplace listing show the latest version and what changed in it.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          fetch-depth: 0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The release commit's subject is "vX.Y.Z: <what changed>".
+          change=$(git log -1 --format=%s "$TAG" | sed -E 's/^v[0-9]+\.[0-9]+\.[0-9]+: //')
+          {
+            echo "Lemryn reports what a Lean pull request changes at the level of statements: which theorem statements changed (and which edits only touched proofs), disproofs, new \`sorry\` or axioms, and what depends on the changes."
+            echo
+            echo "**Use it** (pin \`v0\` to get every fix):"
+            echo '```yaml'
+            echo '- uses: erangeles/lemryn-action@v0'
+            echo '```'
+            echo 'Or try it locally on any Lean repo, with nothing uploaded: `npx github:erangeles/lemryn-action main HEAD`'
+            echo
+            echo "**In this release:** $change"
+          } > notes.md
+          gh release create "$TAG" --verify-tag --latest --title "$TAG" --notes-file notes.md
