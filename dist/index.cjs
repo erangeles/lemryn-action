@@ -7367,10 +7367,10 @@ function stripOuterParens(text) {
   }
   return current;
 }
-function binderType(group) {
-  const colon = group.indexOf(":");
+function binderType(group2) {
+  const colon = group2.indexOf(":");
   if (colon === -1) return null;
-  return squash(group.slice(colon + 1));
+  return squash(group2.slice(colon + 1));
 }
 function isNegationOf(before, after) {
   const old = splitSignature(before);
@@ -7383,14 +7383,14 @@ function isNegationOf(before, after) {
   if (squash(next.binders.join(" ")) === squash(old.binders.join(" "))) return body === conclusion;
   if (next.binders.length > 0) return false;
   let prefix = body.slice(0, body.length - conclusion.length);
-  for (const group of old.binders) {
-    const type = binderType(group);
+  for (const group2 of old.binders) {
+    const type = binderType(group2);
     if (type) {
       const at = prefix.indexOf(type);
       if (at === -1) return false;
       prefix = prefix.slice(0, at) + " " + prefix.slice(at + type.length);
     }
-    const names2 = group.includes(":") ? group.slice(0, group.indexOf(":")) : "";
+    const names2 = group2.includes(":") ? group2.slice(0, group2.indexOf(":")) : "";
     for (const name of names2.trim().split(/\s+/).filter(Boolean)) {
       prefix = prefix.replace(new RegExp(`(^|[\\s(\u2983{\\[])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=[\\s:)}\u2984\\]]|$)`), "$1 ");
     }
@@ -7476,13 +7476,13 @@ function contentKey(declaration) {
   return `${declaration.type}\0${declaration.statementHash}\0${declaration.proofHash}`;
 }
 function detectMoves(removed, added) {
-  const group = (items) => {
+  const group2 = (items) => {
     const map = /* @__PURE__ */ new Map();
     for (const item of items) map.set(contentKey(item), [...map.get(contentKey(item)) ?? [], item]);
     return map;
   };
-  const removedByKey = group(removed);
-  const addedByKey = group(added);
+  const removedByKey = group2(removed);
+  const addedByKey = group2(added);
   const moves = [];
   for (const [key, from] of removedByKey) {
     const to = addedByKey.get(key);
@@ -8251,6 +8251,218 @@ function coverageNote(coverage) {
   ];
 }
 
+// packages/core/src/canonical.ts
+var OPEN2 = { "(": ")", "[": "]", "{": "}", "\u27E8": "\u27E9", "\u2983": "\u2984" };
+var CLOSE = new Set(Object.values(OPEN2));
+var BLOCKERS = /(?:^|\s)(?:≤|<|=|≠|≥|>|∈|∉|⊆|⊂|∣|≡|=>|>>|<\||\$)(?:\s|$)|[,¬∀∃λ↦∑∏⋃⋂∫⨆⨅]|\bfun\b/;
+var FLIP = { "\u2265": "\u2264", ">": "<" };
+function parse(text, start, close) {
+  const parts = [];
+  let buffer = "";
+  let index = start;
+  while (index < text.length) {
+    const char = text[index];
+    if (close !== null && char === close) {
+      if (buffer) parts.push({ text: buffer });
+      return { parts, end: index };
+    }
+    if (CLOSE.has(char)) {
+      buffer += text.slice(index);
+      index = text.length;
+      break;
+    }
+    const closing = OPEN2[char];
+    if (closing) {
+      if (buffer) parts.push({ text: buffer });
+      buffer = "";
+      const inner = parse(text, index + 1, closing);
+      if (inner.end >= text.length) {
+        parts.push({ text: text.slice(index) });
+        return { parts, end: text.length };
+      }
+      parts.push({ text: "", group: { open: char, close: closing, parts: inner.parts } });
+      index = inner.end + 1;
+      continue;
+    }
+    buffer += char;
+    index += 1;
+  }
+  if (buffer) parts.push({ text: buffer });
+  return { parts, end: index };
+}
+function segments(parts) {
+  const out = [];
+  let items = [];
+  const pattern = /\s(∧|∨|→|↔|<->|->)(?=\s)|(:)/;
+  for (const part of parts) {
+    if (part.group) {
+      items.push(part);
+      continue;
+    }
+    let rest = part.text;
+    while (rest) {
+      const match = pattern.exec(rest);
+      if (!match) {
+        items.push({ text: rest });
+        break;
+      }
+      const before = rest.slice(0, match.index);
+      if (before) items.push({ text: before });
+      out.push({ items, separator: match[1] ?? match[2] });
+      items = [];
+      rest = rest.slice(match.index + match[0].length);
+    }
+  }
+  out.push({ items, separator: "" });
+  return out;
+}
+function render(parts) {
+  return parts.map((part) => part.group ? `${part.group.open}${canonicalLevel(part.group.parts)}${part.group.close}` : part.text).join("");
+}
+function flipSegment(items) {
+  const rendered = render(items);
+  const level = items.map((part) => part.group ? " _ " : part.text).join("");
+  const relations = level.match(/\s(?:≥|>)\s/g) ?? [];
+  if (relations.length !== 1) return rendered;
+  const at = items.findIndex((part) => !part.group && /\s(?:≥|>)\s/.test(part.text));
+  const pivot = items[at];
+  const found = /\s(≥|>)\s/.exec(pivot.text);
+  const rest = level.replace(/\s(?:≥|>)\s/, "  ");
+  if (BLOCKERS.test(rest)) return rendered;
+  const left = render(items.slice(0, at)) + pivot.text.slice(0, found.index);
+  const right = pivot.text.slice(found.index + found[0].length) + render(items.slice(at + 1));
+  if (!left.trim() || !right.trim()) return rendered;
+  return ` ${right.trim()} ${FLIP[found[1]]} ${left.trim()} `;
+}
+function canonicalLevel(parts) {
+  return segments(parts).map(({ items, separator }) => `${flipSegment(items)}${separator ? ` ${separator} ` : ""}`).join("");
+}
+function balanced(text) {
+  const stack = [];
+  for (const char of text) {
+    const closing = OPEN2[char];
+    if (closing) stack.push(closing);
+    else if (CLOSE.has(char) && stack.pop() !== char) return false;
+  }
+  return stack.length === 0;
+}
+function canonicalStatement(statement) {
+  if (!balanced(statement)) return statement.replace(/\s+/g, " ").trim();
+  const { parts } = parse(statement, 0, null);
+  return canonicalLevel(parts).replace(/\s+/g, " ").replace(/([([{⟨⦃]) /g, "$1").replace(/ ([)\]}⟩⦄])/g, "$1").trim();
+}
+var IDENT_START = "\\p{L}_";
+var IDENT_REST = "\\p{L}\\p{N}_'!?\\u2080-\\u209C\\u1D62-\\u1D6A";
+var SEGMENT = `[${IDENT_START}][${IDENT_REST}]*`;
+var DOTTED = new RegExp(`(?<![${IDENT_REST}.])(${SEGMENT}(?:\\.${SEGMENT})+)`, "gu");
+var SINGLE = new RegExp(`(?<![${IDENT_REST}.])${SEGMENT}`, "gu");
+function stripOpenPrefixes(text, prefixes) {
+  const strip = [...new Set([...prefixes].filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!strip.length) return text;
+  return text.replace(DOTTED, (name) => {
+    const bare = name.startsWith("_root_.") ? name.slice("_root_.".length) : name;
+    for (const prefix of strip) {
+      if (bare.startsWith(`${prefix}.`) && bare.length > prefix.length + 1) return bare.slice(prefix.length + 1);
+    }
+    return bare;
+  });
+}
+function resolvablePrefixes(namespace, opens) {
+  const parts = namespace ? namespace.split(".") : [];
+  const enclosing2 = parts.map((_, index) => parts.slice(0, index + 1).join("."));
+  const out = new Set(enclosing2);
+  for (const open of opens) {
+    out.add(open);
+    for (const base of [...enclosing2, ...opens]) if (base !== open) out.add(`${base}.${open}`);
+  }
+  return [...out];
+}
+function alphaRenameBinders(text, names2) {
+  const index = /* @__PURE__ */ new Map();
+  for (const name of names2) if (name !== "_" && !index.has(name)) index.set(name, index.size);
+  if (!index.size) return text;
+  return text.replace(SINGLE, (name, offset) => {
+    const position = index.get(name);
+    if (position === void 0) return name;
+    if (/^\s*:=/.test(text.slice(offset + name.length, offset + name.length + 4)) && /\(\s*$/.test(text.slice(Math.max(0, offset - 3), offset))) return name;
+    return `\u25CA${position}\u25CA`;
+  });
+}
+var ARG_OPEN = { "(": ")", "{": "}", "[": "]", "\u27E8": "\u27E9", "\u2983": "\u2984" };
+var STOP_WORDS = /* @__PURE__ */ new Set(["then", "else", "with", "do", "at", "in", "fun", "from", "by", "if", "match", "let", "have", "show", "using", "deriving", "where"]);
+var ATOM = new RegExp(`^(?:\\.?[${IDENT_START}\\p{N}\u25CA][${IDENT_REST}.\u25CA]*)`, "u");
+var NAMED = new RegExp(`^\\(\\s*(${SEGMENT})\\s*:=([\\s\\S]*)\\)$`, "u");
+var CALLEE = new RegExp(`(?<![${IDENT_REST}.\u25CA])${SEGMENT}(?:\\.${SEGMENT})*(?![${IDENT_REST}.])`, "gu");
+function group(text, start) {
+  const open = text[start];
+  const close = ARG_OPEN[open];
+  let depth = 0;
+  for (let i = start; i < text.length; i += 1) {
+    if (text[i] === open) depth += 1;
+    else if (text[i] === close) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return null;
+}
+function positional(value) {
+  const trimmed = value.trim();
+  if (ATOM.test(trimmed) && ATOM.exec(trimmed)[0] === trimmed) return trimmed;
+  const first = trimmed[0] ?? "";
+  if (ARG_OPEN[first] && group(trimmed, 0) === trimmed.length) return trimmed;
+  return `(${trimmed})`;
+}
+function positionalArguments(text, paramsOf) {
+  if (!/\(\s*[^\s():]+\s*:=/u.test(text)) return text;
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(CALLEE)) {
+    const start = match.index;
+    if (start < last) continue;
+    const params = paramsOf(match[0]);
+    if (!params) continue;
+    const args = [];
+    let cursor = start + match[0].length;
+    let end = cursor;
+    while (cursor < text.length) {
+      let next = cursor;
+      while (next < text.length && /\s/.test(text[next])) next += 1;
+      const char = text[next] ?? "";
+      let stop = null;
+      if (ARG_OPEN[char]) stop = group(text, next);
+      else {
+        const atom = ATOM.exec(text.slice(next))?.[0];
+        if (atom && !STOP_WORDS.has(atom)) stop = next + atom.length;
+      }
+      if (stop === null) break;
+      const raw = text.slice(next, stop);
+      const named = char === "(" ? NAMED.exec(raw) : null;
+      args.push(named ? { text: named[2], name: named[1] } : { text: raw });
+      cursor = stop;
+      end = stop;
+    }
+    const namedArgs = new Map(args.filter((arg) => arg.name).map((arg) => [arg.name, arg.text]));
+    if (namedArgs.size === 0 || [...namedArgs.keys()].some((name) => !params.includes(name))) continue;
+    const queue = args.filter((arg) => !arg.name).map((arg) => arg.text);
+    const filled = [];
+    let gap = false;
+    for (const param of params) {
+      const value = namedArgs.get(param) ?? queue.shift();
+      if (value === void 0) {
+        gap = [...namedArgs.keys()].some((name) => params.indexOf(name) > params.indexOf(param));
+        break;
+      }
+      filled.push(namedArgs.has(param) ? positional(value) : value);
+    }
+    if (gap) continue;
+    filled.push(...queue);
+    out += `${text.slice(last, start)}${match[0]} ${filled.join(" ")}`;
+    last = end;
+  }
+  return out + text.slice(last);
+}
+
 // packages/core/src/files.ts
 var import_node_child_process = require("node:child_process");
 function leanEntries(repository, revision) {
@@ -8487,145 +8699,8 @@ function maskNonCode(source) {
   return out.join("");
 }
 
-// packages/core/src/canonical.ts
-var OPEN2 = { "(": ")", "[": "]", "{": "}", "\u27E8": "\u27E9", "\u2983": "\u2984" };
-var CLOSE = new Set(Object.values(OPEN2));
-var BLOCKERS = /(?:^|\s)(?:≤|<|=|≠|≥|>|∈|∉|⊆|⊂|∣|≡|=>|>>|<\||\$)(?:\s|$)|[,¬∀∃λ↦∑∏⋃⋂∫⨆⨅]|\bfun\b/;
-var FLIP = { "\u2265": "\u2264", ">": "<" };
-function parse(text, start, close) {
-  const parts = [];
-  let buffer = "";
-  let index = start;
-  while (index < text.length) {
-    const char = text[index];
-    if (close !== null && char === close) {
-      if (buffer) parts.push({ text: buffer });
-      return { parts, end: index };
-    }
-    if (CLOSE.has(char)) {
-      buffer += text.slice(index);
-      index = text.length;
-      break;
-    }
-    const closing = OPEN2[char];
-    if (closing) {
-      if (buffer) parts.push({ text: buffer });
-      buffer = "";
-      const inner = parse(text, index + 1, closing);
-      if (inner.end >= text.length) {
-        parts.push({ text: text.slice(index) });
-        return { parts, end: text.length };
-      }
-      parts.push({ text: "", group: { open: char, close: closing, parts: inner.parts } });
-      index = inner.end + 1;
-      continue;
-    }
-    buffer += char;
-    index += 1;
-  }
-  if (buffer) parts.push({ text: buffer });
-  return { parts, end: index };
-}
-function segments(parts) {
-  const out = [];
-  let items = [];
-  const pattern = /\s(∧|∨|→|↔|<->|->)(?=\s)|(:)/;
-  for (const part of parts) {
-    if (part.group) {
-      items.push(part);
-      continue;
-    }
-    let rest = part.text;
-    while (rest) {
-      const match = pattern.exec(rest);
-      if (!match) {
-        items.push({ text: rest });
-        break;
-      }
-      const before = rest.slice(0, match.index);
-      if (before) items.push({ text: before });
-      out.push({ items, separator: match[1] ?? match[2] });
-      items = [];
-      rest = rest.slice(match.index + match[0].length);
-    }
-  }
-  out.push({ items, separator: "" });
-  return out;
-}
-function render(parts) {
-  return parts.map((part) => part.group ? `${part.group.open}${canonicalLevel(part.group.parts)}${part.group.close}` : part.text).join("");
-}
-function flipSegment(items) {
-  const rendered = render(items);
-  const level = items.map((part) => part.group ? " _ " : part.text).join("");
-  const relations = level.match(/\s(?:≥|>)\s/g) ?? [];
-  if (relations.length !== 1) return rendered;
-  const at = items.findIndex((part) => !part.group && /\s(?:≥|>)\s/.test(part.text));
-  const pivot = items[at];
-  const found = /\s(≥|>)\s/.exec(pivot.text);
-  const rest = level.replace(/\s(?:≥|>)\s/, "  ");
-  if (BLOCKERS.test(rest)) return rendered;
-  const left = render(items.slice(0, at)) + pivot.text.slice(0, found.index);
-  const right = pivot.text.slice(found.index + found[0].length) + render(items.slice(at + 1));
-  if (!left.trim() || !right.trim()) return rendered;
-  return ` ${right.trim()} ${FLIP[found[1]]} ${left.trim()} `;
-}
-function canonicalLevel(parts) {
-  return segments(parts).map(({ items, separator }) => `${flipSegment(items)}${separator ? ` ${separator} ` : ""}`).join("");
-}
-function balanced(text) {
-  const stack = [];
-  for (const char of text) {
-    const closing = OPEN2[char];
-    if (closing) stack.push(closing);
-    else if (CLOSE.has(char) && stack.pop() !== char) return false;
-  }
-  return stack.length === 0;
-}
-function canonicalStatement(statement) {
-  if (!balanced(statement)) return statement.replace(/\s+/g, " ").trim();
-  const { parts } = parse(statement, 0, null);
-  return canonicalLevel(parts).replace(/\s+/g, " ").replace(/([([{⟨⦃]) /g, "$1").replace(/ ([)\]}⟩⦄])/g, "$1").trim();
-}
-var IDENT_START = "\\p{L}_";
-var IDENT_REST = "\\p{L}\\p{N}_'!?\\u2080-\\u209C\\u1D62-\\u1D6A";
-var SEGMENT = `[${IDENT_START}][${IDENT_REST}]*`;
-var DOTTED = new RegExp(`(?<![${IDENT_REST}.])(${SEGMENT}(?:\\.${SEGMENT})+)`, "gu");
-var SINGLE = new RegExp(`(?<![${IDENT_REST}.])${SEGMENT}`, "gu");
-function stripOpenPrefixes(text, prefixes) {
-  const strip = [...new Set([...prefixes].filter(Boolean))].sort((a, b) => b.length - a.length);
-  if (!strip.length) return text;
-  return text.replace(DOTTED, (name) => {
-    const bare = name.startsWith("_root_.") ? name.slice("_root_.".length) : name;
-    for (const prefix of strip) {
-      if (bare.startsWith(`${prefix}.`) && bare.length > prefix.length + 1) return bare.slice(prefix.length + 1);
-    }
-    return bare;
-  });
-}
-function resolvablePrefixes(namespace, opens) {
-  const parts = namespace ? namespace.split(".") : [];
-  const enclosing2 = parts.map((_, index) => parts.slice(0, index + 1).join("."));
-  const out = new Set(enclosing2);
-  for (const open of opens) {
-    out.add(open);
-    for (const base of [...enclosing2, ...opens]) if (base !== open) out.add(`${base}.${open}`);
-  }
-  return [...out];
-}
-function alphaRenameBinders(text, names2) {
-  const index = /* @__PURE__ */ new Map();
-  for (const name of names2) if (name !== "_" && !index.has(name)) index.set(name, index.size);
-  if (!index.size) return text;
-  return text.replace(SINGLE, (name, offset) => {
-    const position = index.get(name);
-    if (position === void 0) return name;
-    if (/^\s*:=/.test(text.slice(offset + name.length, offset + name.length + 4)) && /\(\s*$/.test(text.slice(Math.max(0, offset - 3), offset))) return name;
-    return `\u25CA${position}\u25CA`;
-  });
-}
-
 // packages/core/src/parse.ts
+var NAMED_ARGUMENT = /\(\s*[^\s():]+\s*:=/u;
 var DECL_KEYWORDS = Object.assign(/* @__PURE__ */ Object.create(null), {
   theorem: "theorem",
   lemma: "lemma",
@@ -9090,9 +9165,12 @@ function parseLeanSource(source, file) {
     const variables = sectionBinders(statementMasked, inScope, scope).map(normalizeWhitespace);
     const opens = [.../* @__PURE__ */ new Set([...fileOpens, ...stack.flatMap((frame) => frame.opens)])];
     const prefixes = resolvablePrefixes(namespaceName, opens);
-    const binderNames = leadingBinders(signature).binders.flatMap((binder) => binder.names);
+    const signatureBinders = leadingBinders(signature).binders;
+    const binderNames = signatureBinders.flatMap((binder) => binder.names);
+    const explicitParams = signatureBinders.filter((binder) => binder.text.startsWith("(")).flatMap((binder) => binder.names);
     const equivalent = (text) => alphaRenameBinders(stripOpenPrefixes(text, prefixes), binderNames);
-    const statementHash = sha256(canonicalStatement(eraseUniverses(equivalent(signature))));
+    const hashText = eraseUniverses(equivalent(signature));
+    const statementHash = sha256(canonicalStatement(hashText));
     let shortName = header.name;
     if (!shortName) {
       const base = `${header.declType}@${file}:${statementHash.slice(0, 8)}`;
@@ -9129,7 +9207,9 @@ ${proofMasked}`),
 ${proofMasked}`),
       attributes: [...attributesHere, ...attributesIn(masked.slice(command.index, header.nameEnd))],
       opens,
-      ...variables.length > 0 ? { variables } : {}
+      ...variables.length > 0 ? { variables } : {},
+      ...explicitParams.length > 0 ? { explicitParams } : {},
+      ...NAMED_ARGUMENT.test(hashText) ? { namedArgsText: hashText } : {}
     });
   }
   return declarations;
@@ -9278,8 +9358,31 @@ function resolveReference(reference, declaration, index, visible) {
   const candidates = (index.suffix.get(reference) ?? []).filter(visible);
   return candidates.length === 1 ? candidates[0] : void 0;
 }
+function rehashNamedArguments(parsed) {
+  const withNamed = parsed.filter((declaration) => declaration.namedArgsText);
+  if (!withNamed.length) return;
+  const byLast = /* @__PURE__ */ new Map();
+  for (const declaration of parsed) {
+    const last = declaration.fullName.slice(declaration.fullName.lastIndexOf(".") + 1);
+    const list = byLast.get(last);
+    if (list) list.push(declaration);
+    else byLast.set(last, [declaration]);
+  }
+  const paramsOf = (callee) => {
+    const last = callee.slice(callee.lastIndexOf(".") + 1);
+    const matches = (byLast.get(last) ?? []).filter((d) => d.fullName === callee || d.fullName.endsWith(`.${callee}`));
+    if (!matches.length) return void 0;
+    const params = matches[0].explicitParams ?? [];
+    return matches.every((d) => (d.explicitParams ?? []).join(" ") === params.join(" ")) && params.length ? params : void 0;
+  };
+  for (const declaration of withNamed) {
+    const rewritten = positionalArguments(declaration.namedArgsText, paramsOf);
+    if (rewritten !== declaration.namedArgsText) declaration.statementHash = sha256(canonicalStatement(rewritten));
+  }
+}
 function snapshotFromFiles(files) {
   const parsed = files.flatMap((file) => parseLeanSource(file.source, file.path));
+  rehashNamedArguments(parsed);
   const names2 = indexNames(parsed);
   const sees = fileVisibility(files);
   const namedIn = /* @__PURE__ */ new Map();
