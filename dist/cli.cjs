@@ -7316,6 +7316,7 @@ var require_dist = __commonJS({
 });
 
 // packages/cli/src/cli.ts
+var import_node_child_process3 = require("node:child_process");
 var import_node_fs2 = require("node:fs");
 var import_node_path2 = require("node:path");
 
@@ -9487,6 +9488,122 @@ function analyzeSources(baseFiles, headFiles, options = {}) {
 // packages/core/src/workflows.ts
 var import_yaml = __toESM(require_dist(), 1);
 
+// packages/cli/src/backfill.ts
+var import_node_child_process2 = require("node:child_process");
+function git(repo, args) {
+  return (0, import_node_child_process2.execFileSync)("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).trim();
+}
+var THEOREM_TYPES = /* @__PURE__ */ new Set(["theorem", "lemma"]);
+function backfill(options, progress) {
+  const range = ["log", "--first-parent", "--format=%H%x09%cs%x09%s", "HEAD"];
+  if (options.since) range.splice(2, 0, `--since=${options.since}`);
+  if (options.last) range.splice(2, 0, `-n${options.last}`);
+  const log = git(options.repo, range);
+  const commits = log ? log.split("\n").map((line) => line.split("	")) : [];
+  const shallow = git(options.repo, ["rev-parse", "--is-shallow-repository"]) === "true";
+  const entries = [];
+  commits.forEach(([sha, date, subject], index) => {
+    progress?.(index, commits.length);
+    const pr = /\(#(\d+)\)\s*$/.exec(subject)?.[1] ?? /Merge pull request #(\d+)/.exec(subject)?.[1] ?? "";
+    const base = { sha, date, subject, pr, statements: [], negated: [], definitions: [], removedTheorems: [], newSorry: [], newAxioms: [], reach: 0 };
+    try {
+      git(options.repo, ["cat-file", "-e", `${sha}^1^{commit}`]);
+    } catch {
+      if (shallow) entries.push({ ...base, error: "parent commit not in this clone (fetch more history)" });
+      return;
+    }
+    if (!git(options.repo, ["diff", "--name-only", `${sha}^1`, sha]).split("\n").some((path) => path.endsWith(".lean"))) return;
+    try {
+      const pair = readLeanRevisionPair(options.repo, `${sha}^1`, sha);
+      const { diff } = analyzeSources(pair.base, pair.head, { coverage: pair.coverage, headSha: sha, staticOnly: true, repository: options.slug });
+      const real = diff.changed.filter((change) => !change.renameOnly);
+      entries.push({
+        ...base,
+        statements: real.filter((change) => change.statementChanged && !change.negated && !DEFINITION_TYPES.has(change.after.type)),
+        negated: real.filter((change) => change.negated),
+        definitions: real.filter((change) => DEFINITION_TYPES.has(change.after.type) && change.statementChanged),
+        removedTheorems: diff.removed.filter((declaration) => THEOREM_TYPES.has(declaration.type)).map((declaration) => declaration.fullName),
+        newSorry: diff.trust.newSorry.filter((name) => !(diff.trust.expectedPlaceholders ?? []).includes(name)),
+        newAxioms: diff.trust.newAxioms,
+        reach: diff.blastRadius.total
+      });
+    } catch (error) {
+      entries.push({ ...base, error: error instanceof Error ? error.message.split("\n")[0] : String(error) });
+    }
+  });
+  return entries;
+}
+function notable(entry) {
+  return Boolean(entry.statements.length || entry.negated.length || entry.definitions.length || entry.removedTheorems.length || entry.newSorry.length || entry.newAxioms.length);
+}
+function plural(n, one, many = `${one}s`) {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+}
+function summary(entry) {
+  return [
+    entry.negated.length ? plural(entry.negated.length, "statement negated", "statements negated") : "",
+    entry.statements.length ? plural(entry.statements.length, "statement changed", "statements changed") : "",
+    entry.definitions.length ? plural(entry.definitions.length, "definition signature changed", "definition signatures changed") : "",
+    entry.removedTheorems.length ? plural(entry.removedTheorems.length, "theorem removed", "theorems removed") : "",
+    entry.newSorry.length ? plural(entry.newSorry.length, "new sorry", "new sorry") : "",
+    entry.newAxioms.length ? plural(entry.newAxioms.length, "new axiom") : ""
+  ].filter(Boolean).join(", ");
+}
+function where(entry, slug) {
+  if (entry.pr) return slug ? `[#${entry.pr}](https://github.com/${slug}/pull/${entry.pr})` : `#${entry.pr}`;
+  return slug ? `[${entry.sha.slice(0, 7)}](https://github.com/${slug}/commit/${entry.sha})` : entry.sha.slice(0, 7);
+}
+function excerpt(change) {
+  const shown = variablesShown(change);
+  const focus = focusChange(`${shown.before}${change.before.name} ${change.before.statement}`, `${shown.after}${change.after.name} ${change.after.statement}`);
+  return ["```diff", `- ${focus.before}`, `+ ${focus.after}`, "```"];
+}
+function renderBackfill(entries, options, maxExcerpts = 12) {
+  const read = entries.filter((entry) => !entry.error);
+  const flagged = read.filter(notable);
+  const failed = entries.filter((entry) => entry.error);
+  const dates = entries.map((entry) => entry.date).sort();
+  const span = dates.length ? `${dates[0]} to ${dates[dates.length - 1]}` : "no merges";
+  const title = options.slug ?? "this repository";
+  const lines = [
+    `# Lemryn on ${title}: recent merges`,
+    "",
+    `${plural(read.length, "merge")} that touched Lean, ${span}. **${plural(flagged.length, "merge")}** would have been flagged for review: a changed theorem statement or definition signature, a removed theorem, or a new \`sorry\` or axiom. Edits that only touch proofs, and equivalent spellings of a statement, are not flagged.`,
+    ""
+  ];
+  if (flagged.length) {
+    lines.push("| Merge | Date | What changed | Depend on it |", "|---|---|---|---|");
+    for (const entry of flagged) lines.push(`| ${where(entry, options.slug)} | ${entry.date} | ${summary(entry)} | ${entry.reach.toLocaleString("en-US")} |`);
+    lines.push("");
+    let shown = 0;
+    for (const entry of flagged) {
+      const changes = [...entry.negated, ...entry.statements, ...entry.definitions];
+      if (!changes.length || shown >= maxExcerpts) continue;
+      lines.push(`### ${where(entry, options.slug)} \xB7 ${entry.subject.replace(/\s*\(#\d+\)\s*$/, "")}`, "");
+      for (const change of changes.slice(0, 3)) {
+        if (shown >= maxExcerpts) break;
+        shown += 1;
+        lines.push(`\`${change.after.fullName}\`${change.negated ? " (negated)" : ""}`, "", ...excerpt(change), "");
+      }
+      if (changes.length > 3) lines.push(`\u2026and ${changes.length - 3} more in this merge.`, "");
+    }
+  }
+  if (failed.length) lines.push(`_${plural(failed.length, "merge")} could not be read: ${failed[0].error}._`, "");
+  lines.push(
+    "<sub>Generated by [Lemryn](https://www.lemryn.com) from the Lean source of each merge and its parent; it reads source, not the kernel. Reproduce: `npx github:erangeles/lemryn-action backfill" + (options.since ? ` --since ${options.since}` : "") + (options.last ? ` --last ${options.last}` : "") + "`</sub>"
+  );
+  return `${lines.join("\n")}
+`;
+}
+function printBackfill(entries) {
+  const flagged = entries.filter((entry) => !entry.error && notable(entry));
+  const lines = [`Merges read: ${entries.filter((entry) => !entry.error).length}`, `Flagged: ${flagged.length}`, ""];
+  for (const entry of flagged) lines.push(`${entry.pr ? `#${entry.pr}` : entry.sha.slice(0, 7)}  ${entry.date}  ${summary(entry)}  (reach ${entry.reach})`);
+  for (const entry of entries.filter((candidate) => candidate.error)) lines.push(`! ${entry.sha.slice(0, 7)}: ${entry.error}`);
+  return `${lines.join("\n")}
+`;
+}
+
 // packages/cli/src/cli.ts
 function usage() {
   return `lemryn <base> <head>
@@ -9508,6 +9625,10 @@ Exit status:
   2  REVIEW REQUIRED
   3  NO CHECKS (CLI does not ingest CI checkers)
   4  PROTECTED: a declaration matched by --protect-* changed
+
+Recent merges, as one shareable report:
+  lemryn backfill [--last N | --since "30 days ago"] [--slug owner/repo] [--markdown | --json]
+  Reads each first-parent commit of HEAD against its parent (default: the last 30).
 
 Gate options (repeatable; comma-separated also works):
   --protect-path <glob>       e.g. "Challenge.lean" or "**/Targets/*.lean"
@@ -9604,7 +9725,53 @@ function printHuman(analysis) {
   process.stdout.write(`${lines.join("\n")}
 `);
 }
+function backfillMain(argv) {
+  let since;
+  let last;
+  let slug;
+  let repo = process.cwd();
+  let format = "text";
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    const value = () => {
+      const next = argv[index + 1];
+      if (!next) throw new Error(`${arg} requires a value`);
+      index += 1;
+      return next;
+    };
+    if (arg === "--since") since = value();
+    else if (arg === "--last") last = Number(value());
+    else if (arg === "--slug") slug = value();
+    else if (arg === "--repo") repo = (0, import_node_path2.resolve)(value());
+    else if (arg === "--markdown") format = "markdown";
+    else if (arg === "--json") format = "json";
+    else if (arg === "--help" || arg === "-h") {
+      process.stdout.write(usage());
+      process.exit(0);
+    } else throw new Error(`unknown option ${arg}`);
+  }
+  if (last !== void 0 && !(Number.isInteger(last) && last > 0)) throw new Error("--last takes a positive whole number");
+  if (!since && !last) last = 30;
+  if (!slug) {
+    try {
+      const origin = (0, import_node_child_process3.execFileSync)("git", ["remote", "get-url", "origin"], { cwd: repo, encoding: "utf8" }).trim();
+      slug = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec(origin)?.[1];
+    } catch {
+      slug = void 0;
+    }
+  }
+  const options = { repo, since, last, slug };
+  const entries = backfill(options, (done, total) => {
+    if (process.stderr.isTTY) process.stderr.write(`\rreading merge ${done + 1} of ${total}\u2026`);
+  });
+  if (process.stderr.isTTY) process.stderr.write("\r\x1B[K");
+  if (format === "json") process.stdout.write(`${JSON.stringify(entries, null, 2)}
+`);
+  else if (format === "markdown") process.stdout.write(renderBackfill(entries, options));
+  else process.stdout.write(printBackfill(entries));
+}
 function main() {
+  if (process.argv[2] === "backfill") return backfillMain(process.argv.slice(3));
   const flags = parseArgs(process.argv.slice(2));
   const revisions = !isDirectory((0, import_node_path2.resolve)(flags.base)) && !isDirectory((0, import_node_path2.resolve)(flags.head));
   const pair = revisions ? readLeanRevisionPair(flags.repo, flags.base, flags.head) : null;
