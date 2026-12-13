@@ -9200,7 +9200,7 @@ function parseLeanSource(source, file) {
           )
         )
       ),
-      containsSorry: /\bsorry\b/.test(`${statementMasked}
+      containsSorry: /(?<![\p{L}\p{N}_'])(?:sorry|admit|sorryAx)(?![\p{L}\p{N}_'])/u.test(`${statementMasked}
 ${proofMasked}`),
       unsafe: header.modifiers.includes("unsafe"),
       references: referencesIn(`${statementMasked}
