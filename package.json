@@ -1,7 +1,7 @@
 {
   "name": "lemryn",
   "version": "0.6.16",
-  "description": "Lean pull request review: which theorem statements changed, disproofs, new sorry or axioms, and blast radius.",
+  "description": "Lean 4 proof workflow for AI agents and pull requests. Pin claims, trace dependencies and check axioms.",
   "license": "MIT",
   "bin": {
     "lemryn": "dist/cli.cjs"

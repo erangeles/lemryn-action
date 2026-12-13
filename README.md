@@ -1,4 +1,49 @@
-# Lemryn GitHub Action
+# Lemryn for Lean 4 proof agents
+
+Give your agent a Lean theorem. Lemryn pins the original claim, traces changed definitions and hidden `sorry` dependencies, and tells the agent what to fix next. Your agent writes the proof. Runs stay local by default.
+
+[Quickstart](https://docs.lemryn.com/guides/quickstart?ref=github) · [Example review](https://www.lemryn.com/?ref=github) · [Read the skill](skills/lemryn/SKILL.md) · [GitHub Action](#github-action)
+
+## Install the skill
+
+Run this inside a Lean Git checkout with Node.js 20+ and select your agent.
+
+```sh
+npx skills add erangeles/lemryn-action --skill lemryn
+```
+
+Then try a read-only task.
+
+> Use Lemryn to find an open theorem in this checkout. Show me the original claim and the first unresolved dependency. Leave the files unchanged.
+
+For a proof task, name the theorem, authorize the edit, and ask the agent to preserve the claim. Only allow Lake checks in a trusted repository. Project code can run during verification.
+
+### Native plugins
+
+Choose one installation method. These marketplaces are maintained by Lemryn.
+
+**Claude Code** — run in Claude Code.
+
+```text
+/plugin install lemryn --marketplace erangeles/lemryn-action
+```
+
+**Codex** — run in a terminal.
+
+```sh
+codex plugin marketplace add erangeles/lemryn-action
+codex plugin add lemryn@lemryn-tools
+```
+
+## Run the CLI without a plugin
+
+```sh
+npx --yes github:erangeles/lemryn-action agent
+```
+
+Append a theorem name to review a specific proof. Read JSON `state` even on nonzero exit. Pass `resume` as separate arguments after edits. Only a `checked` result reports a successful Lean check. The CLI requires no account. [Private history](https://docs.lemryn.com/cli?ref=github#sync) requires explicit sync.
+
+## GitHub Action
 
 Posts one comment on each Lean pull request saying:
 
