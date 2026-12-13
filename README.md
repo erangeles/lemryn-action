@@ -8,6 +8,8 @@ Give your agent a Lean theorem. Lemryn pins the original claim, traces changed d
 
 [Watch with captions](https://www.lemryn.com/tutorials/hidden-sorry?ref=github) · [Run your first proof](https://www.lemryn.com/tutorials/first-proof?ref=github) · [Set up an agent](https://www.lemryn.com/tutorials/agent-skill?ref=github)
 
+[Skills.sh listing](https://www.skills.sh/erangeles/lemryn-action/lemryn) · [Plugin ZIPs and checksums](https://github.com/erangeles/lemryn-action/releases/latest) · [GitHub Marketplace](https://github.com/marketplace/actions/lemryn)
+
 ## Install the skill
 
 Run this inside a Lean Git checkout with Node.js 20+ and select your agent.
