@@ -17,7 +17,10 @@ portable = {
     "name": manifest["name"],
     "version": version,
     "description": manifest["description"],
-    "extensions": {"com.openai": {"interface": manifest["interface"]}},
+    "extensions": {"com.openai": {
+        "interface": manifest["interface"],
+        "requires_local_executor": manifest["requires_local_executor"],
+    }},
 }
 skill = "skills/lemryn/SKILL.md"
 sums = []

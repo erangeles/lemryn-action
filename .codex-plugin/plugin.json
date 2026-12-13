@@ -19,5 +19,6 @@
     "brandColor": "#48D597"
   },
   "repository": "https://github.com/erangeles/lemryn-action",
-  "license": "MIT"
+  "license": "MIT",
+  "requires_local_executor": true
 }
