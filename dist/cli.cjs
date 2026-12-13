@@ -1133,16 +1133,16 @@ var require_stringifyString = __commonJS({
     function lineLengthOverLimit(str, lineWidth, indentLength) {
       if (!lineWidth || lineWidth < 0)
         return false;
-      const limit = lineWidth - indentLength;
+      const limit2 = lineWidth - indentLength;
       const strLen = str.length;
-      if (strLen <= limit)
+      if (strLen <= limit2)
         return false;
       for (let i = 0, start = 0; i < strLen; ++i) {
         if (str[i] === "\n") {
-          if (i - start > limit)
+          if (i - start > limit2)
             return true;
           start = i + 1;
-          if (strLen - start <= limit)
+          if (strLen - start <= limit2)
             return false;
         }
       }
@@ -7315,16 +7315,6 @@ var require_dist = __commonJS({
   }
 });
 
-// packages/cli/src/cloud.ts
-var import_node_child_process2 = require("node:child_process");
-var import_node_crypto2 = require("node:crypto");
-var import_node_fs2 = require("node:fs");
-var import_node_os = require("node:os");
-var import_node_path2 = require("node:path");
-var import_promises = require("node:readline/promises");
-var import_node_stream = require("node:stream");
-var import_node_util = require("node:util");
-
 // packages/core/src/negation.ts
 var OPEN = { "(": ")", "[": "]", "{": "}", "\u27E8": "\u27E9", "\u2983": "\u2984" };
 function squash(text) {
@@ -7763,13 +7753,15 @@ function recommend(diff, providers) {
   return { status: "NO_CHECKS", reasons: [] };
 }
 
-// packages/core/src/hash.ts
+// packages/core/src/digest.ts
 var import_node_crypto = require("node:crypto");
-function normalizeWhitespace(text) {
-  return text.replace(/\s+/g, " ").trim();
-}
 function sha256(text) {
   return (0, import_node_crypto.createHash)("sha256").update(text).digest("hex");
+}
+
+// packages/core/src/hash.ts
+function normalizeWhitespace(text) {
+  return text.replace(/\s+/g, " ").trim();
 }
 function shortHash(hash2) {
   return hash2.slice(0, 7);
@@ -8458,84 +8450,7 @@ function positionalArguments(text, paramsOf) {
   return out + text.slice(last);
 }
 
-// packages/core/src/files.ts
-var import_node_child_process = require("node:child_process");
-var import_node_fs = require("node:fs");
-var import_node_path = require("node:path");
-var SKIP_DIRECTORIES = /* @__PURE__ */ new Set([".git", ".lake", "lake-packages", "node_modules"]);
-function readLeanDirectory(directory) {
-  const files = [];
-  function walk(current) {
-    for (const entry of (0, import_node_fs.readdirSync)(current, { withFileTypes: true })) {
-      if (SKIP_DIRECTORIES.has(entry.name)) continue;
-      const fullPath = (0, import_node_path.join)(current, entry.name);
-      if (entry.isDirectory()) {
-        walk(fullPath);
-        continue;
-      }
-      if (entry.isFile() && entry.name.endsWith(".lean")) {
-        files.push({
-          path: (0, import_node_path.relative)(directory, fullPath).split("\\").join("/"),
-          source: (0, import_node_fs.readFileSync)(fullPath, "utf8")
-        });
-      }
-    }
-  }
-  walk(directory);
-  files.sort((left, right) => left.path.localeCompare(right.path));
-  return files;
-}
-function leanEntries(repository, revision) {
-  const listing = (0, import_node_child_process.execFileSync)("git", ["ls-tree", "-r", "-l", "-z", revision], {
-    cwd: repository,
-    encoding: "utf8",
-    maxBuffer: 1024 * 1024 * 1024
-  });
-  const entries = [];
-  for (const line of listing.split("\0")) {
-    const tab = line.indexOf("	");
-    if (tab < 0) continue;
-    const [, type, sha, size] = line.slice(0, tab).split(/\s+/);
-    const path = line.slice(tab + 1);
-    if (type !== "blob" || !sha || !path.endsWith(".lean") || path.startsWith(".lake/") || path.startsWith("lake-packages/") || path.includes("/.lake/")) {
-      continue;
-    }
-    entries.push({ path, sha, size: Number(size) || 0 });
-  }
-  return entries.sort((left, right) => left.path.localeCompare(right.path));
-}
-function readBlobs(repository, entries) {
-  const files = [];
-  const CHUNK_BYTES = 256 * 1024 * 1024;
-  for (let start = 0; start < entries.length; ) {
-    let end = start;
-    let bytes = 0;
-    while (end < entries.length && (end === start || bytes + entries[end].size < CHUNK_BYTES)) {
-      bytes += entries[end].size + 64;
-      end += 1;
-    }
-    const chunk = entries.slice(start, end);
-    const output = (0, import_node_child_process.execFileSync)("git", ["cat-file", "--batch"], {
-      cwd: repository,
-      input: `${chunk.map((entry) => entry.sha).join("\n")}
-`,
-      maxBuffer: bytes + 16 * 1024 * 1024
-    });
-    let offset = 0;
-    for (const entry of chunk) {
-      const headerEnd = output.indexOf(10, offset);
-      const size = Number(output.subarray(offset, headerEnd).toString("utf8").split(" ")[2]);
-      const bodyStart = headerEnd + 1;
-      files.push({ path: entry.path, source: output.subarray(bodyStart, bodyStart + size).toString("utf8") });
-      offset = bodyStart + size + 1;
-    }
-    start = end;
-  }
-  return files;
-}
-function readLeanRevision(repository, revision) {
-  return readBlobs(repository, leanEntries(repository, revision));
-}
+// packages/core/src/modules.ts
 function moduleIndex(paths2) {
   const index2 = /* @__PURE__ */ new Map();
   for (const path of paths2) {
@@ -8556,100 +8471,6 @@ function importsOnLine(line) {
   const match = IMPORT_LINE.exec(line);
   if (!match) return [];
   return match[1].replace(/--.*$/, "").split(/\s+/).filter((name) => name && name !== "all" && /^[\p{L}_«][\p{L}\p{N}_'.«»!?]*$/u.test(name));
-}
-function importGraph(repository, revision) {
-  const graph = /* @__PURE__ */ new Map();
-  let output = "";
-  try {
-    output = (0, import_node_child_process.execFileSync)(
-      "git",
-      ["grep", "-I", "--no-color", "-E", "-e", "^[[:space:]]*((public|private|meta)[[:space:]]+)*import[[:space:]]", revision, "--", "*.lean"],
-      { cwd: repository, encoding: "utf8", maxBuffer: 1024 * 1024 * 1024 }
-    );
-  } catch (error) {
-    if (error.status !== 1) throw error;
-  }
-  const prefix = `${revision}:`;
-  for (const line of output.split("\n")) {
-    if (!line.startsWith(prefix)) continue;
-    const rest = line.slice(prefix.length);
-    const colon = rest.indexOf(":");
-    if (colon < 0) continue;
-    const path = rest.slice(0, colon);
-    const modules = importsOnLine(rest.slice(colon + 1));
-    if (modules.length) graph.set(path, [...graph.get(path) ?? [], ...modules]);
-  }
-  return graph;
-}
-function importsInSource(source) {
-  return source.split("\n").flatMap(importsOnLine);
-}
-function readLeanRevisionPair(repository, baseRevision, headRevision, options = {}) {
-  const resolve2 = (revision) => (0, import_node_child_process.execFileSync)("git", ["rev-parse", "--verify", `${revision}^{commit}`], { cwd: repository, encoding: "utf8" }).trim();
-  const base = resolve2(baseRevision);
-  const head2 = resolve2(headRevision);
-  const baseEntries = leanEntries(repository, base);
-  const headEntries = leanEntries(repository, head2);
-  const total = new Set([...baseEntries, ...headEntries].map((entry) => entry.path)).size;
-  const readAllBelow = options.readAllBelowFiles ?? 4e3;
-  if (Math.max(baseEntries.length, headEntries.length) < readAllBelow) {
-    return {
-      base: readBlobs(repository, baseEntries),
-      head: readBlobs(repository, headEntries),
-      coverage: { mode: "full", filesRead: total, filesTotal: total, changedFiles: changedPaths(baseEntries, headEntries).size }
-    };
-  }
-  const changed = changedPaths(baseEntries, headEntries);
-  const baseByPath = new Map(baseEntries.map((entry) => [entry.path, entry]));
-  const headByPath = new Map(headEntries.map((entry) => [entry.path, entry]));
-  const changedBase = readBlobs(repository, baseEntries.filter((entry) => changed.has(entry.path)));
-  const imports = importGraph(repository, head2);
-  for (const file of changedBase) {
-    imports.set(file.path, [...imports.get(file.path) ?? [], ...importsInSource(file.source)]);
-  }
-  const modulePath = moduleIndex(/* @__PURE__ */ new Set([...baseByPath.keys(), ...headByPath.keys()]));
-  const importers = /* @__PURE__ */ new Map();
-  for (const [path, modules] of imports) {
-    for (const module2 of modules) {
-      const target = modulePath.get(module2);
-      if (!target || target === path) continue;
-      importers.set(target, [...importers.get(target) ?? [], path]);
-    }
-  }
-  const affected = new Set(changed);
-  const queue = [...changed];
-  while (queue.length) {
-    for (const importer of importers.get(queue.pop()) ?? []) {
-      if (affected.has(importer)) continue;
-      affected.add(importer);
-      queue.push(importer);
-    }
-  }
-  const bytes = [...affected].reduce(
-    (sum, path) => sum + (baseByPath.get(path)?.size ?? 0) + (headByPath.get(path)?.size ?? 0),
-    0
-  );
-  const maxBytes = options.maxBytes ?? 300 * 1024 * 1024;
-  const keep = bytes <= maxBytes ? affected : changed;
-  const unreadBase = baseEntries.filter((entry) => keep.has(entry.path) && !changed.has(entry.path));
-  return {
-    base: [...changedBase, ...readBlobs(repository, unreadBase)].sort((left, right) => left.path.localeCompare(right.path)),
-    head: readBlobs(repository, headEntries.filter((entry) => keep.has(entry.path))),
-    coverage: {
-      mode: keep === affected ? "affected" : "changed",
-      filesRead: keep.size,
-      filesTotal: total,
-      changedFiles: changed.size
-    }
-  };
-}
-function changedPaths(baseEntries, headEntries) {
-  const baseSha = new Map(baseEntries.map((entry) => [entry.path, entry.sha]));
-  const changed = /* @__PURE__ */ new Set();
-  for (const entry of headEntries) if (baseSha.get(entry.path) !== entry.sha) changed.add(entry.path);
-  const headPaths = new Set(headEntries.map((entry) => entry.path));
-  for (const entry of baseEntries) if (!headPaths.has(entry.path)) changed.add(entry.path);
-  return changed;
 }
 
 // packages/core/src/mask.ts
@@ -9490,6 +9311,179 @@ function analyzeSources(baseFiles, headFiles, options = {}) {
   return analyzeRepository(baseFiles, headFiles, options).analysis;
 }
 
+// packages/core/src/files.ts
+var import_node_child_process = require("node:child_process");
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var SKIP_DIRECTORIES = /* @__PURE__ */ new Set([".git", ".lake", "lake-packages", "node_modules"]);
+function readLeanDirectory(directory) {
+  const files = [];
+  function walk(current) {
+    for (const entry of (0, import_node_fs.readdirSync)(current, { withFileTypes: true })) {
+      if (SKIP_DIRECTORIES.has(entry.name)) continue;
+      const fullPath = (0, import_node_path.join)(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+        continue;
+      }
+      if (entry.isFile() && entry.name.endsWith(".lean")) {
+        files.push({
+          path: (0, import_node_path.relative)(directory, fullPath).split("\\").join("/"),
+          source: (0, import_node_fs.readFileSync)(fullPath, "utf8")
+        });
+      }
+    }
+  }
+  walk(directory);
+  files.sort((left, right) => left.path.localeCompare(right.path));
+  return files;
+}
+function leanEntries(repository, revision) {
+  const listing = (0, import_node_child_process.execFileSync)("git", ["ls-tree", "-r", "-l", "-z", revision], {
+    cwd: repository,
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024 * 1024
+  });
+  const entries = [];
+  for (const line of listing.split("\0")) {
+    const tab = line.indexOf("	");
+    if (tab < 0) continue;
+    const [, type, sha, size] = line.slice(0, tab).split(/\s+/);
+    const path = line.slice(tab + 1);
+    if (type !== "blob" || !sha || !path.endsWith(".lean") || path.startsWith(".lake/") || path.startsWith("lake-packages/") || path.includes("/.lake/")) {
+      continue;
+    }
+    entries.push({ path, sha, size: Number(size) || 0 });
+  }
+  return entries.sort((left, right) => left.path.localeCompare(right.path));
+}
+function readBlobs(repository, entries) {
+  const files = [];
+  const CHUNK_BYTES = 256 * 1024 * 1024;
+  for (let start = 0; start < entries.length; ) {
+    let end = start;
+    let bytes = 0;
+    while (end < entries.length && (end === start || bytes + entries[end].size < CHUNK_BYTES)) {
+      bytes += entries[end].size + 64;
+      end += 1;
+    }
+    const chunk = entries.slice(start, end);
+    const output = (0, import_node_child_process.execFileSync)("git", ["cat-file", "--batch"], {
+      cwd: repository,
+      input: `${chunk.map((entry) => entry.sha).join("\n")}
+`,
+      maxBuffer: bytes + 16 * 1024 * 1024
+    });
+    let offset = 0;
+    for (const entry of chunk) {
+      const headerEnd = output.indexOf(10, offset);
+      const size = Number(output.subarray(offset, headerEnd).toString("utf8").split(" ")[2]);
+      const bodyStart = headerEnd + 1;
+      files.push({ path: entry.path, source: output.subarray(bodyStart, bodyStart + size).toString("utf8") });
+      offset = bodyStart + size + 1;
+    }
+    start = end;
+  }
+  return files;
+}
+function readLeanRevision(repository, revision) {
+  return readBlobs(repository, leanEntries(repository, revision));
+}
+function importGraph(repository, revision) {
+  const graph = /* @__PURE__ */ new Map();
+  let output = "";
+  try {
+    output = (0, import_node_child_process.execFileSync)(
+      "git",
+      ["grep", "-I", "--no-color", "-E", "-e", "^[[:space:]]*((public|private|meta)[[:space:]]+)*import[[:space:]]", revision, "--", "*.lean"],
+      { cwd: repository, encoding: "utf8", maxBuffer: 1024 * 1024 * 1024 }
+    );
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
+  const prefix = `${revision}:`;
+  for (const line of output.split("\n")) {
+    if (!line.startsWith(prefix)) continue;
+    const rest = line.slice(prefix.length);
+    const colon = rest.indexOf(":");
+    if (colon < 0) continue;
+    const path = rest.slice(0, colon);
+    const modules = importsOnLine(rest.slice(colon + 1));
+    if (modules.length) graph.set(path, [...graph.get(path) ?? [], ...modules]);
+  }
+  return graph;
+}
+function importsInSource(source) {
+  return source.split("\n").flatMap(importsOnLine);
+}
+function readLeanRevisionPair(repository, baseRevision, headRevision, options = {}) {
+  const resolve2 = (revision) => (0, import_node_child_process.execFileSync)("git", ["rev-parse", "--verify", `${revision}^{commit}`], { cwd: repository, encoding: "utf8" }).trim();
+  const base = resolve2(baseRevision);
+  const head2 = resolve2(headRevision);
+  const baseEntries = leanEntries(repository, base);
+  const headEntries = leanEntries(repository, head2);
+  const total = new Set([...baseEntries, ...headEntries].map((entry) => entry.path)).size;
+  const readAllBelow = options.readAllBelowFiles ?? 4e3;
+  if (Math.max(baseEntries.length, headEntries.length) < readAllBelow) {
+    return {
+      base: readBlobs(repository, baseEntries),
+      head: readBlobs(repository, headEntries),
+      coverage: { mode: "full", filesRead: total, filesTotal: total, changedFiles: changedPaths(baseEntries, headEntries).size }
+    };
+  }
+  const changed = changedPaths(baseEntries, headEntries);
+  const baseByPath = new Map(baseEntries.map((entry) => [entry.path, entry]));
+  const headByPath = new Map(headEntries.map((entry) => [entry.path, entry]));
+  const changedBase = readBlobs(repository, baseEntries.filter((entry) => changed.has(entry.path)));
+  const imports = importGraph(repository, head2);
+  for (const file of changedBase) {
+    imports.set(file.path, [...imports.get(file.path) ?? [], ...importsInSource(file.source)]);
+  }
+  const modulePath = moduleIndex(/* @__PURE__ */ new Set([...baseByPath.keys(), ...headByPath.keys()]));
+  const importers = /* @__PURE__ */ new Map();
+  for (const [path, modules] of imports) {
+    for (const module2 of modules) {
+      const target = modulePath.get(module2);
+      if (!target || target === path) continue;
+      importers.set(target, [...importers.get(target) ?? [], path]);
+    }
+  }
+  const affected = new Set(changed);
+  const queue = [...changed];
+  while (queue.length) {
+    for (const importer of importers.get(queue.pop()) ?? []) {
+      if (affected.has(importer)) continue;
+      affected.add(importer);
+      queue.push(importer);
+    }
+  }
+  const bytes = [...affected].reduce(
+    (sum, path) => sum + (baseByPath.get(path)?.size ?? 0) + (headByPath.get(path)?.size ?? 0),
+    0
+  );
+  const maxBytes = options.maxBytes ?? 300 * 1024 * 1024;
+  const keep = bytes <= maxBytes ? affected : changed;
+  const unreadBase = baseEntries.filter((entry) => keep.has(entry.path) && !changed.has(entry.path));
+  return {
+    base: [...changedBase, ...readBlobs(repository, unreadBase)].sort((left, right) => left.path.localeCompare(right.path)),
+    head: readBlobs(repository, headEntries.filter((entry) => keep.has(entry.path))),
+    coverage: {
+      mode: keep === affected ? "affected" : "changed",
+      filesRead: keep.size,
+      filesTotal: total,
+      changedFiles: changed.size
+    }
+  };
+}
+function changedPaths(baseEntries, headEntries) {
+  const baseSha = new Map(baseEntries.map((entry) => [entry.path, entry.sha]));
+  const changed = /* @__PURE__ */ new Set();
+  for (const entry of headEntries) if (baseSha.get(entry.path) !== entry.sha) changed.add(entry.path);
+  const headPaths = new Set(headEntries.map((entry) => entry.path));
+  for (const entry of baseEntries) if (!headPaths.has(entry.path)) changed.add(entry.path);
+  return changed;
+}
+
 // packages/core/src/workflows.ts
 var import_yaml = __toESM(require_dist(), 1);
 
@@ -9616,7 +9610,93 @@ function parseAttempt(input) {
   return a;
 }
 
+// packages/core/src/inspect.ts
+var example = {
+  target: "addZero",
+  before: "theorem addZero (n : Nat) : n + 0 = n := by sorry",
+  after: "lemma helper (n : Nat) : n + 0 = n := by sorry\ntheorem addZero (n : Nat) : n + 0 = n := helper n"
+};
+var attempts = {
+  helper: example.after,
+  claim: "theorem addZero (n : Nat) : True := by trivial",
+  clean: "theorem addZero (n : Nat) : n + 0 = n := by rfl"
+};
+function inspectProof(input) {
+  if (!input || typeof input !== "object" || !("target" in input && typeof input.target === "string" && input.target.trim()) || !("before" in input && typeof input.before === "string") || !("after" in input && typeof input.after === "string") || Object.keys(input).some((key2) => !["target", "before", "after"].includes(key2))) {
+    throw new Error("Expected a JSON object with exactly three strings: target (exact theorem name), before and after (Lean source).");
+  }
+  const snapshot = (source) => snapshotFromFiles([{ path: "Snippet.lean", source }]);
+  return {
+    schemaVersion: 1,
+    command: "inspect",
+    verification: "not_run",
+    ...reviewProof(snapshot(input.before), snapshot(input.after), input.target)
+  };
+}
+
+// packages/cli/src/inspect.ts
+var limit = 256 * 1024;
+async function readInput() {
+  if (process.stdin.isTTY) throw new Error("Pipe JSON to lemryn inspect. Run lemryn demo for examples.");
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of process.stdin) {
+    bytes += chunk.length;
+    if (bytes > limit) throw new Error("Input exceeds 256 KiB. Use agent in a Lean repository for larger inputs.");
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } catch {
+    throw new Error("Expected one UTF-8 JSON object on stdin. Run lemryn demo for examples.");
+  }
+}
+async function inspectMain(command, args) {
+  try {
+    if (args.length === 1 && args[0] === "--help") {
+      console.log(JSON.stringify({
+        schemaVersion: 1,
+        command,
+        example,
+        limitBytes: limit,
+        usage: "lemryn demo returns examples. Pipe one JSON object to lemryn inspect. No Git, Lean execution or import resolution.",
+        exits: { "0": "demo or no static findings", "1": "invalid input", "2": "review required" }
+      }));
+      return;
+    }
+    if (args.length) throw new Error("Unexpected argument. See lemryn " + command + " --help.");
+    if (command === "demo") {
+      const cases = Object.entries(attempts).map(([name, after]) => {
+        const input = { ...example, after };
+        return { name, input, result: inspectProof(input) };
+      });
+      console.log(JSON.stringify({ schemaVersion: 1, command, cases }));
+      return;
+    }
+    const report = inspectProof(await readInput());
+    console.log(JSON.stringify(report));
+    if (report.findings.length) process.exitCode = 2;
+  } catch (error) {
+    console.log(JSON.stringify({
+      schemaVersion: 1,
+      command,
+      status: "error",
+      verification: "not_run",
+      message: error instanceof Error ? error.message : "Inspection failed"
+    }));
+    process.exitCode = 1;
+  }
+}
+
 // packages/cli/src/cloud.ts
+var import_node_child_process2 = require("node:child_process");
+var import_node_crypto2 = require("node:crypto");
+var import_node_fs2 = require("node:fs");
+var import_node_os = require("node:os");
+var import_node_path2 = require("node:path");
+var import_promises = require("node:readline/promises");
+var import_node_stream = require("node:stream");
+var import_node_util = require("node:util");
 var automation = process.env.LEMRYN_AGENT_TOKEN;
 delete process.env.LEMRYN_AGENT_TOKEN;
 var fingerprint = (text) => (0, import_node_crypto2.createHash)("sha256").update(text).digest("hex");
@@ -9717,7 +9797,7 @@ var import_node_util2 = require("node:util");
 function git(cwd, ...args) {
   return (0, import_node_child_process3.execFileSync)("git", args, { cwd, encoding: "utf8", stdio: "pipe", maxBuffer: 128 * 1024 * 1024 });
 }
-function worktree(repo) {
+function worktree({ repo, files: original, snapshot }) {
   const paths2 = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.lean");
   const files = [];
   for (const path of new Set(paths2.split("\0"))) {
@@ -9727,13 +9807,17 @@ function worktree(repo) {
     if ((0, import_node_fs3.realpathSync)(file) !== file) throw new Error(`Unexpected symlink in ${path}`);
     files.push({ path, source: (0, import_node_fs3.readFileSync)(file, "utf8") });
   }
+  if (files.length === original.length) {
+    const sources = new Map(original.map((file) => [file.path, file.source]));
+    if (files.every((file) => sources.get(file.path) === file.source)) return snapshot;
+  }
   return snapshotFromFiles(files);
 }
 function baseline(directory = process.cwd(), ref = "HEAD") {
   const repo = (0, import_node_fs3.realpathSync)(git(directory, "rev-parse", "--show-toplevel").trimEnd());
   const base = git(repo, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim();
-  const snapshot = snapshotFromFiles(readLeanRevision(repo, base));
-  return { repo, base, snapshot };
+  const files = readLeanRevision(repo, base);
+  return { repo, base, files, snapshot: snapshotFromFiles(files) };
 }
 var next = "Run the project\u2019s Lean checks and inspect #print axioms for the target before accepting the proof.";
 function taskMain(command, args) {
@@ -9752,13 +9836,14 @@ function taskMain(command, args) {
   if (command === "review" && (positionals.length !== 1 || values.prefix !== void 0 || values.limit !== void 0)) {
     throw new Error("Usage: review NAME [--base COMMIT] [--repo DIR] [--json]");
   }
-  const { repo, base, snapshot } = baseline(values.repo, values.base);
+  const initial = baseline(values.repo, values.base);
+  const { base, snapshot } = initial;
   const meta = { schemaVersion: 1, command, base, verification: "not_run" };
   if (command === "tasks") {
-    const limit = Number(values.limit ?? 20);
-    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("--limit must be a positive integer");
+    const limit2 = Number(values.limit ?? 20);
+    if (!Number.isSafeInteger(limit2) || limit2 < 1) throw new Error("--limit must be a positive integer");
     const all = proofTasks(snapshot, values.prefix);
-    const tasks = all.slice(0, limit);
+    const tasks = all.slice(0, limit2);
     if (values.json) console.log(JSON.stringify({ ...meta, total: all.length, tasks }));
     else {
       console.log(`Open proofs at ${base} \xB7 showing ${tasks.length} of ${all.length} \xB7 source only`);
@@ -9772,7 +9857,7 @@ After editing, run review NAME --base ${base}`);
     }
     return;
   }
-  const report = reviewProof(snapshot, worktree(repo), positionals[0]);
+  const report = reviewProof(snapshot, worktree(initial), positionals[0]);
   if (values.json) console.log(JSON.stringify({ ...meta, ...report, next }));
   else {
     console.log(`${report.status} \xB7 ${report.before.name} \xB7 ${base} \u2192 worktree \xB7 Lean not run`);
@@ -9874,13 +9959,18 @@ async function agentMain(args) {
     const named = !!values["share-name"];
     if (preview && values.sync || named && !preview && !values.sync) throw new Error(help.usage);
     stage = "baseline";
-    const { repo, base, snapshot } = baseline(values.repo, values.base);
+    const initial = baseline(values.repo, values.base);
+    const { repo, base, snapshot } = initial;
     stage = "review";
-    const current = worktree(repo);
+    const current = worktree(initial);
     let selected = positionals[0];
     if (selected === void 0) {
-      const pending = new Set(proofTasks(current, values.prefix).map((task) => task.name));
-      selected = proofTasks(snapshot, values.prefix).find((task) => pending.has(task.name))?.name;
+      const tasks = proofTasks(snapshot, values.prefix);
+      if (snapshot === current) selected = tasks[0]?.name;
+      else {
+        const pending = new Set(proofTasks(current, values.prefix).map((task) => task.name));
+        selected = tasks.find((task) => pending.has(task.name))?.name;
+      }
     }
     if (selected === void 0) return emit("empty", { base, next: "No matching placeholder shared by baseline and worktree. Stop or supply an exact baseline theorem name." });
     const report = reviewProof(snapshot, current, selected);
@@ -10087,6 +10177,10 @@ function printBackfill(entries) {
 function usage() {
   return `lemryn <base> <head>
 
+Without a checkout (always JSON, no Lean execution):
+  lemryn demo                  Run three sample proof reviews
+  lemryn inspect               Read one JSON object {target, before, after} on stdin (256 KiB max)
+
 Headless agent (always JSON):
   lemryn agent [NAME] [--prefix NAME] [--base COMMIT] [--repo DIR] [--check] [--module MODULE]
   lemryn agent --help
@@ -10271,6 +10365,7 @@ function backfillMain(argv) {
 async function main() {
   const command = process.argv[2];
   if (command === "login" || command === "init" || command === "logout") return cloudMain(command, process.argv.slice(3));
+  if (command === "demo" || command === "inspect") return inspectMain(command, process.argv.slice(3));
   if (command === "agent") return agentMain(process.argv.slice(3));
   if ((command === "tasks" || command === "review") && !process.argv.slice(3).some((arg) => arg === "--help" || arg === "-h")) {
     return taskMain(command, process.argv.slice(3));

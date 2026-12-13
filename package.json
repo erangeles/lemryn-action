@@ -1,6 +1,6 @@
 {
   "name": "lemryn",
-  "version": "0.6.16",
+  "version": "0.6.17",
   "description": "Lean 4 proof workflow for AI agents and pull requests. Pin claims, trace dependencies and check axioms.",
   "license": "MIT",
   "bin": {

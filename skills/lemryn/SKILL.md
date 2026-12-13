@@ -1,9 +1,11 @@
 ---
 name: lemryn
-description: Select, complete or review a Lean 4 theorem in an existing Git repository with Lemryn. Use for filling sorry, checking an agent's proof against the original claim, and tracing local assumptions or changed definitions.
+description: Select, complete or review a Lean 4 theorem in a Git repository or compare two Lean snippets with Lemryn. Use for filling sorry, checking an agent's proof against the original claim, and tracing local assumptions or changed definitions.
 ---
 
 No Lemryn login or API key is needed. Keep runs local unless the user authorizes sharing. Inspect agent --preview-sync before --sync. The resume and check arrays preserve sharing flags. Only add --share-name with permission. Never print a key or put it in arguments. A failed sync exits 1 and preserves the local state.
+
+For two standalone snippets, pipe one JSON object (up to 256 KiB) with string fields `target` (exact baseline theorem name), `before` and `after` (Lean source) to `npx --yes github:erangeles/lemryn-action inspect` on stdin. Use a JSON serializer. Read findings on exit 2, handle errors on 1, and treat 0 as no static findings. Imports remain unresolved. Lean never runs in this mode. Use `demo` for examples.
 
 Run `npx --yes github:erangeles/lemryn-action agent` from the Lean repository. Append the exact theorem name when assigned, or `--prefix Project.` to narrow automatic selection. Use `--base REF` for a specific starting commit. For review of committed edits, choose the pre-edit commit. Use `tasks --json` instead of `agent` for a list.
 
