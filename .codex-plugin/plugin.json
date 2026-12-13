@@ -13,6 +13,11 @@
     "defaultPrompt": [
       "Find an open Lean theorem in this checkout.",
       "Review my proof against the original statement."
-    ]
-  }
+    ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "brandColor": "#48D597"
+  },
+  "repository": "https://github.com/erangeles/lemryn-action",
+  "license": "MIT"
 }
