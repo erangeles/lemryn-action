@@ -9785,6 +9785,22 @@ async function share(repo, payload, preview) {
   return { status: "saved", id: payload.id, ...identity };
 }
 
+// packages/cli/src/telemetry.ts
+async function reportOutcome(state, env = process.env, send = fetch) {
+  if (env.LEMRYN_TELEMETRY !== "1" || env.DO_NOT_TRACK || env.DISABLE_TELEMETRY) return;
+  if (![...attemptStates, "empty", "error"].includes(state)) return;
+  try {
+    await send("https://app.lemryn.com/api/agent/telemetry", {
+      method: "POST",
+      body: state,
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.timeout(800)
+    });
+  } catch {
+  }
+}
+
 // packages/cli/src/agent.ts
 var import_node_crypto3 = require("node:crypto");
 var import_node_util3 = require("node:util");
@@ -9929,13 +9945,15 @@ var help = {
   resume: "Pass resume as separate CLI arguments after saving edits. It pins the original commit and theorem.",
   check: "Only in trusted projects. Runs lake build +MODULE and inspects #print axioms. Override the inferred module for custom source roots.",
   sync: "Summaries are client-reported. Resume carries sync choices. Remove sync flags to stay local. Exit 1 on upload failure preserves the review.",
+  telemetry: "Off by default. LEMRYN_TELEMETRY=1 sends only the outcome word for daily counts. DO_NOT_TRACK=1 disables it. Preview stays offline.",
   exits: { 0: ["edit", "empty", "check", "checked", "help"], 1: ["error"], 2: ["repair", "blocked"] }
 };
-function emit(state, data, code = 0) {
-  console.log(JSON.stringify({ ...header, state, verification: { status: "not_run" }, ...data }));
-  process.exitCode = code;
-}
 async function agentMain(args) {
+  async function emit(state, data, code = 0) {
+    console.log(JSON.stringify({ ...header, state, verification: { status: "not_run" }, ...data }));
+    process.exitCode = code;
+    if (!args.includes("--preview-sync")) await reportOutcome(state);
+  }
   let stage = "arguments";
   try {
     const { values, positionals } = (0, import_node_util3.parseArgs)({
@@ -10048,7 +10066,7 @@ async function agentMain(args) {
     }, 2);
     return finish("checked", { ...context, verification, next: "Report the pinned claim, edits and Lean axiom evidence. Review the full diff before merging." });
   } catch (error) {
-    emit("error", { stage, message: error instanceof Error ? error.message : String(error), usage: help.usage }, 1);
+    return emit("error", { stage, message: error instanceof Error ? error.message : String(error), usage: help.usage }, 1);
   }
 }
 

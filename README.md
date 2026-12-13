@@ -297,3 +297,9 @@ Output `status`: `REVIEW_REQUIRED`, `NO_CHECKS` (shown as "no flags"), `FAILED`,
 ## License
 
 MIT
+
+## Optional anonymous agent counts
+
+To help measure how often agents reach a verified proof, set `LEMRYN_TELEMETRY=1` for a run you want counted. Leave it unset to stay local or set `DO_NOT_TRACK=1` to override it. Agents should leave this choice to the operator.
+
+Each opted-in `agent` invocation sends one word to `https://app.lemryn.com/api/agent/telemetry` over HTTPS. Possible values are `edit`, `repair`, `check`, `checked`, `blocked`, `empty` and `error`. Help and sync previews stay offline. No code, names, paths, arguments, hashes or identifiers are in the payload. As with any network request, the hosting provider sees the source IP and request metadata. Lemryn stores only daily UTC totals by outcome. Delivery failures are ignored. Private history via `--sync` is a separate choice.

@@ -1,6 +1,6 @@
 {
   "name": "lemryn",
-  "version": "0.6.17",
+  "version": "0.6.18",
   "description": "Solve and review Lean 4 proofs against a pinned theorem. Trace hidden sorry dependencies and inspect Lean axiom evidence.",
   "author": {
     "name": "Lemryn"
