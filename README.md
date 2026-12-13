@@ -4,6 +4,10 @@ Give your agent a Lean theorem. Lemryn pins the original claim, traces changed d
 
 [Quickstart](https://docs.lemryn.com/guides/quickstart?ref=github) · [Example review](https://www.lemryn.com/?ref=github) · [Read the skill](skills/lemryn/SKILL.md) · [GitHub Action](#github-action)
 
+[![Follow a hidden sorry through a helper lemma in Lean 4](https://www.lemryn.com/tutorials/hidden-sorry.gif)](https://www.lemryn.com/tutorials/hidden-sorry?ref=github-gif)
+
+[Watch with captions](https://www.lemryn.com/tutorials/hidden-sorry?ref=github) · [Run your first proof](https://www.lemryn.com/tutorials/first-proof?ref=github) · [Set up an agent](https://www.lemryn.com/tutorials/agent-skill?ref=github)
+
 ## Install the skill
 
 Run this inside a Lean Git checkout with Node.js 20+ and select your agent.

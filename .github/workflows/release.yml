@@ -23,14 +23,23 @@ jobs:
           # The release commit's subject is "vX.Y.Z: <what changed>".
           change=$(git log -1 --format=%s "$TAG" | sed -E 's/^v[0-9]+\.[0-9]+\.[0-9]+: //')
           {
-            echo "Lemryn reports what a Lean pull request changes at the level of statements: which theorem statements changed (and which edits only touched proofs), disproofs, new \`sorry\` or axioms, and what depends on the changes."
+            echo "Lemryn pins a Lean theorem, traces changes to the claim and its dependencies, and returns the next action as JSON."
             echo
-            echo "**Use it** (pin \`v0\` to get every fix):"
+            echo "**In this release**"
+            echo "$change"
+            echo
+            echo "Select a task in a Lean checkout with Node.js 20+ and Git."
+            echo '```sh'
+            echo "npx --yes github:erangeles/lemryn-action#$TAG agent"
+            echo '```'
+            echo
+            echo "[Run a proof tutorial](https://www.lemryn.com/tutorials/first-proof?ref=github-release) · [Install the agent skill](https://docs.lemryn.com/guides/quickstart?ref=github-release#skill)"
+            echo
+            echo "**Review pull requests with the GitHub Action**"
             echo '```yaml'
             echo '- uses: erangeles/lemryn-action@v0'
             echo '```'
             echo 'Or try it locally on any Lean repo, with nothing uploaded: `npx github:erangeles/lemryn-action main HEAD`'
             echo
-            echo "**In this release:** $change"
           } > notes.md
           gh release create "$TAG" --verify-tag --latest --title "$TAG" --notes-file notes.md
