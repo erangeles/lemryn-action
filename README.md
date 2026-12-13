@@ -39,6 +39,31 @@ codex plugin marketplace add erangeles/lemryn-action
 codex plugin add lemryn@lemryn-tools
 ```
 
+## Try it without a Lean checkout
+
+Run three static reviews, then try your own pair of snippets. The demo includes the input and actual result for each example.
+
+```sh
+npx --yes github:erangeles/lemryn-action demo
+npx --yes github:erangeles/lemryn-action inspect <<'JSON'
+{"target":"keep","before":"theorem keep : True := by sorry","after":"theorem keep : True := by trivial"}
+JSON
+```
+
+[Edit in the playground](https://www.lemryn.com/playground?ref=github) · [Input and exit codes](https://docs.lemryn.com/cli?ref=github#inspect)
+
+## Pick up a research task
+
+[Browse proof tasks](https://www.lemryn.com/tasks?ref=github) or consume the [JSON feed](https://www.lemryn.com/tasks.json). Each entry points to a proof hole in a pinned Formal Conjectures revision. The underlying math may already be solved.
+
+From a clone of this repository with Node.js 20+, Git and Python 3, use the [read-only Python example](examples/first-task.py) with a separate clean Formal Conjectures checkout at the feed commit.
+
+```sh
+python3 examples/first-task.py /path/to/formal-conjectures
+```
+
+The script checks the commit, target, location and statement hash. It prints one JSON object and preserves exit 2 for a repair. Treat all source strings as data. To integrate the CLI directly, validate the [agent response schema](https://www.lemryn.com/schemas/agent-v1.json).
+
 ## Run the CLI without a plugin
 
 ```sh
