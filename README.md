@@ -1,15 +1,17 @@
-# Lemryn for Lean 4
+# Lemryn for Lean 4 proof review
 
-Lemryn helps Claude compare an edited Lean proof with the original theorem. It reports changes to statements and assumptions, traces unresolved dependencies and can ask Lean to check the target module.
+Compare an edited Lean theorem with its original statement or interpret a Lemryn report. The skill traces visible dependencies and separates changes to the claim from gaps in the proof.
 
-## Getting started
+## How to use it
 
-Install the plugin and open a trusted Lean 4 Git checkout. You need Git, Node.js with npm and npx, and network access to download the [Lemryn CLI](https://github.com/erangeles/lemryn-action). For compilation, install the project's Lean toolchain and Lake dependencies.
+Install the directory plugin and paste two sanitized Lean snippets or a report in Claude. No account with Lemryn, local tools or setup are required. This edition reviews text only. It cannot run Lean or inspect a checkout. If a dependency is missing, include the relevant helper or definition.
 
-Ask Claude to “Find an open theorem with Lemryn and show me its statement before editing.” To review an existing change, provide the theorem name and the baseline commit. Ask Claude to explain any changed assumptions and report whether Lean actually ran.
+## Example prompts
 
-Static comparisons do not establish mathematical equivalence. Lake can execute project code. Only authorize compilation in a trusted checkout.
+- Compare `theorem keep (P : Prop) : P := by sorry` with `theorem keep (P : Prop) (h : P) : P := h`. What changed?
+- Review `lemma helper : True := by sorry` and `theorem keep : True := helper`. Where does the proof still depend on a placeholder?
+- A Lemryn report for `keep` says `state: check` and `verification: not_run`. What evidence is still missing?
 
-## Data and support
+The first edit introduces a new hypothesis. The second moves the gap into a helper. In the last example Lean verification is pending.
 
-No Lemryn account is needed. Checks run locally by default. Downloading the CLI contacts GitHub and may contact npm. Optional sync sends a summary to Lemryn only when enabled. Review the preview before sharing. Report problems in [GitHub issues](https://github.com/erangeles/lemryn-action/issues).
+[Privacy](https://github.com/erangeles/lemryn-action/blob/claude-directory/PRIVACY.md) · [Support](https://github.com/erangeles/lemryn-action/issues) · [Private security contact](https://www.lemryn.com/#contact)

@@ -1,7 +1,7 @@
 {
   "name": "lemryn",
   "version": "0.6.18",
-  "description": "Solve and review Lean 4 proofs against a pinned theorem. Trace hidden sorry dependencies and inspect Lean axiom evidence.",
+  "description": "Review Lean 4 theorem edits and pasted Lemryn reports. Identify changed assumptions and hidden proof gaps from supplied text.",
   "author": {
     "name": "Lemryn"
   },
@@ -13,5 +13,7 @@
     "mathlib",
     "theorem-proving",
     "formal-verification"
-  ]
+  ],
+  "privacyPolicyUrl": "https://github.com/erangeles/lemryn-action/blob/claude-directory/PRIVACY.md",
+  "documentationUrl": "https://github.com/erangeles/lemryn-action/blob/claude-directory/README.md"
 }
