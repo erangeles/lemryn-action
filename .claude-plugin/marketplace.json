@@ -1,8 +1,0 @@
-{
-  "name": "lemryn-tools",
-  "metadata": { "description": "Lean theorem proving and proof review for AI agents." },
-  "owner": { "name": "Lemryn" },
-  "plugins": [
-    { "name": "lemryn", "source": "./", "description": "A Lean 4 proof workflow for agents." }
-  ]
-}
